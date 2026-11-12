@@ -1254,6 +1254,9 @@ void VideoBox::lineChanged() {
 
 void VideoBox::play() {
     if (!hasVideo() || m_playing) return;
+    // from the last frame there is nothing left to play but a click of audio as long as one
+    // frame: play from the start, as media players do
+    if (m_playEnd < 0 && m_frame >= m_frames - 1) seekFrame(0);
     m_playing = true;
     m_playStartMs = time();
     m_clock.restart();
@@ -1284,8 +1287,13 @@ void VideoBox::playRange(qint64 from, qint64 to) {
 void VideoBox::tick() {
     auto *audio = m_tab->audio();
     qint64 pos = audio->hasAudio() && audio->playing() ? audio->positionMs() : m_playStartMs + m_clock.elapsed();
-    if ((m_playEnd >= 0 && pos >= m_playEnd) || pos >= m_info.duration_ms) {
+    if (m_playEnd >= 0 && pos >= m_playEnd) {
         pause();
+        return;
+    }
+    if (pos >= m_info.duration_ms) {
+        pause();
+        if (m_frame != m_frames - 1) seekFrame(m_frames - 1); // the end shows the last frame, whichever tick got there
         return;
     }
     const qint64 f = frameAt(pos);
