@@ -82,9 +82,9 @@ int MainWindow::pickTrack(const rust::Vec<fsb::SubTrack> &tracks, const QString 
     return ok ? tracks[size_t(std::max(0, int(items.indexOf(pick))))].index : -1;
 }
 
-// Kainote's Remove temporary files: the autosaves, the index cache and the backups of replacing in
-// files, picked by hand, all of them, or those last changed before a date; with Remove all, of every
-// kind at once
+// Kainote's Remove temporary files: the autosaves, the index cache, the compiled automation scripts
+// and the backups of replacing in files, picked by hand, all of them, or those last changed before a
+// date; with Remove all, of every kind at once
 void MainWindow::removeTemporary() {
     QDialog d(this);
     d.setWindowTitle(tr("Remove temporary files"));
@@ -97,9 +97,11 @@ void MainWindow::removeTemporary() {
     dateRow->addWidget(before);
     dateRow->addStretch();
     const QString appData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     const std::vector<std::pair<QString, QString>> kinds = {
         {tr("Autosave files"), autosaveDir()},
-        {tr("Video and audio index files"), QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/bsindex"},
+        {tr("Video and audio index files"), cache + "/bsindex"},
+        {tr("Compiled automation scripts"), cache + "/auto4cache"},
         {tr("Backups of files replaced in"), appData + "/ReplaceBackup"}};
     auto *done = new QLabel(&d);
     // the files in dir and below, all or those last changed before the date; how many went
@@ -122,7 +124,7 @@ void MainWindow::removeTemporary() {
     everything->addWidget(allButton);
     everything->addWidget(allOlder);
     connect(allButton, &QPushButton::clicked, &d, [=] {
-        if (!sure(tr("Remove every autosave, index and backup file?"))) return;
+        if (!sure(tr("Remove every autosave, index, compiled script and backup file?"))) return;
         int n = 0;
         for (const auto &[name, dir] : kinds) n += removeIn(dir, false);
         report(n);

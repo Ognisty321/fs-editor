@@ -9,6 +9,8 @@
 #include "mainwindow.h"
 #include "rhiquad.h"
 
+#include <QLine>
+#include <QList>
 #include <QRhiWidget>
 #include <QSettings>
 #include <QTimer>
@@ -16,6 +18,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <vector>
 
 class TabPanel;
 class AudioBox;
@@ -54,6 +57,10 @@ private:
     std::unique_ptr<QRhiTexture> m_data, m_overlayTex;
     bool m_dataDirty = true, m_overlayDirty = true, m_spectrumTex = false;
     QRhiResourceUpdateBatch *m_pendingInit = nullptr;
+    // the inactive lines of one overlay, by column: kept between paints for their memory
+    std::vector<int> m_cover;
+    std::vector<quint8> m_edge;
+    QList<QLine> m_lines;
     // drag: 0 none, 1 start, 2 end, 3 ruler scroll, 4 a new selection from the press, 5 the line
     // moved, 6 the video scrubbed, 10+k karaoke boundary k
     int m_drag = 0;

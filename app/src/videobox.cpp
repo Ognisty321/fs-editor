@@ -192,6 +192,11 @@ void VideoView::setFrame(const VideoPicture &picture, const SubsPicture &subs) {
     update();
 }
 
+QSize VideoBox::displaySize() const {
+    const double par = m_info.sar_num > 0 && m_info.sar_den > 0 ? double(m_info.sar_num) / m_info.sar_den : 1.0;
+    return {qRound(m_info.width * std::max(1.0, par)), qRound(m_info.height * std::max(1.0, 1 / par))};
+}
+
 QRectF VideoView::displayRect() const {
     const auto info = m_box->info();
     double vw = info.width > 0 ? info.width : 16, vh = info.height > 0 ? info.height : 9;
@@ -812,8 +817,12 @@ VideoBox::VideoBox(TabPanel *tab) : QWidget(tab), m_tab(tab), m_media(std::make_
     m_worker->moveToThread(&m_thread);
     connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_thread.start();
-    connect(m_worker, &FrameWorker::ready, this, [this](quint64, qint64, const VideoPicture &pic, const SubsPicture &subs) {
+    connect(m_worker, &FrameWorker::ready, this, [this](quint64, qint64 frame, const VideoPicture &pic, const SubsPicture &subs) {
         if (hasVideo()) m_view->setFrame(pic, subs); // not a frame that was on its way as the video closed
+        if (m_playing && frame != m_playLast) {
+            m_playLast = frame;
+            ++m_playShown;
+        }
         // a tool's handles come and go with the line's frames (Aegisub redraws them on each frame);
         // the move tool marks where the line is on each, the position tool the other selected lines on it
         const int tool = m_tools->tool();
@@ -1258,6 +1267,9 @@ void VideoBox::play() {
     // frame: play from the start, as media players do
     if (m_playEnd < 0 && m_frame >= m_frames - 1) seekFrame(0);
     m_playing = true;
+    m_playFrom = m_frame;
+    m_playShown = 0;
+    m_playLast = m_frame; // shown already: the frames after it are the ones played
     m_playStartMs = time();
     m_clock.restart();
     if (m_tab->audio()->hasAudio()) m_tab->audio()->play(time(), m_playEnd >= 0 ? m_playEnd : m_info.duration_ms, true);
@@ -1296,8 +1308,10 @@ void VideoBox::tick() {
         if (m_frame != m_frames - 1) seekFrame(m_frames - 1); // the end shows the last frame, whichever tick got there
         return;
     }
+    // only ever on: the audio's clock does not run back, and where the clock changes hands (the
+    // audio ending before the video) a frame shown is not followed by one before it
     const qint64 f = frameAt(pos);
-    if (f != m_frame) {
+    if (f > m_frame) {
         m_frame = f;
         request();
         m_seek->setValue(int(f));

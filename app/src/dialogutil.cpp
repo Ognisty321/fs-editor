@@ -44,6 +44,7 @@ void cleanIndexCache(const QString &used) {
 void applyMediaSettings() {
     fsb::set_audio_device(fs::Utf8(QSettings().value("audio/device").toString()));
     fsb::set_audio_delay(QSettings().value("audio/delay", 0).toLongLong());
+    fsb::set_audio_stereo(QSettings().value("audio/stereo", true).toBool());
     // how .avs and .vpy scripts are opened from now on
     static const char *const kDownmixers[] = {"ConvertToMono", "GetLeftChannel", "GetRightChannel"};
     const QSettings scripts;

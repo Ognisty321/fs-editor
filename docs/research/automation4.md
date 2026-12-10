@@ -9,7 +9,7 @@ DependencyControl-managed scripts, and MoonScript scripts.
 
 | Repo | Branch / commit | Notes |
 |---|---|---|
-| TypesettingTools/Aegisub | `master` @ `dddc5ba` (2026-10-12), project version **3.5.0** | Active upstream. It has absorbed most of arch1t3cht's work since 3.4.0. |
+| TypesettingTools/Aegisub | `master` @ `dddc5ba` (2026-10-12), project version **3.5.0**; re-read at `1069b14b` (2026-12-04), version **3.5.1** | Active upstream. It has absorbed most of arch1t3cht's work since 3.4.0. What 3.5.1 changed is marked as such below. |
 | arch1t3cht/Aegisub | default branch `feature` @ `9bfd500` (2025-06-15) | The de-facto fork for 2023–2025. It has two Lua APIs that TT master does **not** have: `aegisub.get_frame` and `aegisub.gui.*`. |
 | TypesettingTools/DependencyControl | `main` @ `c4101ae` (v0.9.1, 2026-10-13), plus tag `v0.6.4-alpha` (legacy, still widely installed) | |
 
@@ -98,7 +98,7 @@ Aegisub creates **one independent `lua_State` per script file**: `luaL_newstate(
 
 - If `filename` contains `/` or `\`, it resolves **relative to the script's directory**. It is never relative to the include paths.
 - Otherwise it searches `include_path` in order (script dir, `?user/automation/include`, `?data/automation/include`).
-- On failure it raises `Lua include not found: <name>`. On a load error it raises `Error loading Lua include "<name>":\n<msg>`.
+- On failure it raises `Lua include not found: <name>`. On a load error it raises `Error loading Lua include "<name>":\n<msg>`. Since 3.5.1 the file runs under `lua_pcall`, and an error of its own code is raised as `Error running Lua include "<name>":\n<msg>`.
 - The file is executed every time `include` is called. There is no caching, unlike `require`.
 - It returns whatever the chunk returns (`LUA_MULTRET`).
 - `.moon` files can be `include`d and are compiled.
@@ -653,7 +653,7 @@ Requirement summary for FS Editor:
 
 ## 8. Path specifiers (`libaegisub/common/path.cpp`)
 
-Tokens (exact strings): `?audio`, `?data`, `?dictionary`, `?local`, `?script`, `?temp`, `?user`, `?video`.
+Tokens (exact strings): `?audio`, `?cache`, `?data`, `?dictionary`, `?script`, `?state`, `?temp`, `?user`, `?video`. 3.5.1 renamed `?local` to `?cache` and added `?state`; `?local` stays as an alias of `?cache` (prefix match as for the others, so `?localx` is `?cache` + `x`).
 
 `decode_path(p)` algorithm:
 1. Token detection:
@@ -667,7 +667,8 @@ Token values:
 | Token | Windows | Linux | macOS |
 |---|---|---|---|
 | `?user` | `%APPDATA%\Aegisub` | `~/.aegisub` | `~/Library/Application Support/Aegisub` |
-| `?local` | `%LOCALAPPDATA%\Aegisub` | `~/.aegisub` | same as `?user` |
+| `?cache` (`?local`) | `%LOCALAPPDATA%\Aegisub` | `$XDG_CACHE_HOME/aegisub` (`~/.aegisub` if that exists) | same as `?user` |
+| `?state` | same as `?user` | `$XDG_STATE_HOME/aegisub` (`~/.aegisub` if that exists) | same as `?user` |
 | `?data` | directory of the exe | `P_DATA` (e.g. `/usr/share/aegisub`); exe dir for AppImage | bundle `SharedSupport` |
 | `?dictionary` | `?data/dictionaries` | `/usr/share/hunspell` (`?data/dictionaries` for AppImage) | `?data/dictionaries` |
 | `?temp` | `std::filesystem::temp_directory_path()` | same | same |
@@ -676,7 +677,8 @@ Token values:
 | `?audio` | dir of the loaded audio | | |
 
 - `SetToken` with a *file* stores its parent dir; a relative value clears the token.
-- **Portable mode:** if `?data/config.json` exists, `?user` and `?local` are set to `?data` (`src/main.cpp`).
+- **Portable mode:** if `?data/config.json` exists, `?user`, `?cache` and `?state` are set to `?data` (`src/main.cpp`, `Path::SetUserDir`); `AEGISUB_USER_DIR` does the same with a directory of the caller's.
+- **Compiled scripts (3.5.1):** every file `LoadFile` loads is kept as a LuaJIT chunk in `?cache/auto4cache` (`libaegisub/lua/script_reader.cpp`), with MoonScript's line table for a `.moon` file; the next load of an unchanged file skips the compiler.
 - Defaults (`default_config.json`):
   - `Path/Automation/Autoload` = `?user/automation/autoload/|?data/automation/autoload/`;
   - `Path/Automation/Include` = `?user/automation/include/|?data/automation/include/`;

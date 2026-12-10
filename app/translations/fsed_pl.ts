@@ -2642,6 +2642,10 @@ Pełna ścieżka: %3</translation>
         <translation>Pliki indeksów wideo i audio</translation>
     </message>
     <message>
+        <source>Compiled automation scripts</source>
+        <translation>Skompilowane skrypty automatyzacji</translation>
+    </message>
+    <message>
         <source>Backups of files replaced in</source>
         <translation>Kopie plików, w których zamieniano</translation>
     </message>
@@ -2658,8 +2662,8 @@ Pełna ścieżka: %3</translation>
         <translation>Usuń wszystkie starsze pliki</translation>
     </message>
     <message>
-        <source>Remove every autosave, index and backup file?</source>
-        <translation>Usunąć wszystkie pliki autozapisu, indeksów i kopii?</translation>
+        <source>Remove every autosave, index, compiled script and backup file?</source>
+        <translation>Usunąć wszystkie pliki autozapisu, indeksów, skompilowanych skryptów i kopii?</translation>
     </message>
     <message>
         <source>Remove chosen...</source>
@@ -4468,6 +4472,10 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     <message>
         <source>Audio delay (for audio opened after)</source>
         <translation>Opóźnienie audio (dla audio otwartego później)</translation>
+    </message>
+    <message>
+        <source>Play audio in stereo (for audio opened after)</source>
+        <translation>Odtwarzaj audio w stereo (dla audio otwartego później)</translation>
     </message>
     <message>
         <source>Recently opened files listed</source>

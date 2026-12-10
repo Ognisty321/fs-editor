@@ -244,7 +244,7 @@ mod tests {
         };
         let slow = std::sync::Arc::new(slow);
         let (pcm, _loading) =
-            PcmBuffer::load_in_background(Box::new(Gate(slow.clone())), || None, 0);
+            PcmBuffer::load_in_background(Box::new(Gate(slow.clone())), || None, 0, false);
         let mut cache = PeakCache::new(pcm.clone());
         assert_eq!(cache.range(0, n), Peak::SILENT);
         let reference = PeakCache::new(PcmBuffer::new(1000, whole.clone()));

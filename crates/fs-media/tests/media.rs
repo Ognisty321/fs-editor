@@ -200,6 +200,43 @@ fn audio_is_sample_exact() {
             assert_eq!(s, want, "sample {at} read from {start}");
         }
     }
+    // with the stereo picture: the same mono samples, and half of left less right beside them,
+    // which give the two channels back to a rounding of each
+    let stereo = PcmBuffer::load_stereo(&a, |_, _| true).unwrap();
+    assert!(stereo.is_stereo());
+    assert!(stereo.samples() == mean.as_slice());
+    let mut both = vec![0f32; 2 * 480_480];
+    a.read(0, &mut both).unwrap();
+    let half: Vec<i16> = both
+        .chunks(2)
+        .map(|f| ((f[0] - f[1]) / 2.0 * 32767.0).round() as i16)
+        .collect();
+    assert!(stereo.side().unwrap() == half.as_slice());
+    let lr = stereo.stereo_slice(0, 480_480);
+    assert_eq!(lr.len(), both.len());
+    let off = (lr.iter().zip(&both))
+        .filter(|&(&got, &want)| (f32::from(got) - want * 32767.0).abs() > 1.0)
+        .count();
+    assert_eq!(off, 0, "left and right are the track's");
+    // the two tones are apart: the left channel is not the right one
+    assert!(
+        lr.chunks(2)
+            .any(|f| (i32::from(f[0]) - i32::from(f[1])).abs() > 1000)
+    );
+    for (start, len) in [(470_000, 20_000), (-10, 20), (1003, 4097)] {
+        let (mut mid, mut side) = (vec![1i16; len], vec![1i16; len]);
+        a.read_mid_side(start, &mut mid, &mut side).unwrap();
+        for i in 0..len {
+            let at = start + i as i64;
+            let want = if (0..480_480).contains(&at) {
+                (mean[at as usize], half[at as usize])
+            } else {
+                (0, 0)
+            };
+            assert_eq!((mid[i], side[i]), want, "sample {at} read from {start}");
+        }
+    }
+    assert!(a.read_mid_side(0, &mut [0; 4], &mut [0; 3]).is_err());
     let sp = Spectrogram::new(
         pcm,
         SpectrumConfig {

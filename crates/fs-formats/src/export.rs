@@ -154,16 +154,16 @@ pub fn write_encore(doc: &Document, fps: &Framerate) -> String {
     let sep = if fps.needs_drop_frames() { ';' } else { ':' };
     let mut out = String::new();
     for (i, p) in pieces(doc).iter().enumerate() {
-        let _ = write!(
+        let _ = writeln!(
             out,
-            "{} {} {} {}\r\n",
+            "{} {} {} {}",
             i + 1,
             smpte(fps, p.start, sep),
             smpte(fps, p.end, sep),
-            plain_text(&p.text, "\r\n")
+            plain_text(&p.text, "\n")
         );
     }
-    out
+    doc.default_ending.apply(out)
 }
 
 /// TranStation: `SUB[<v><h><type> start>end]` and the text, a blank line between the lines and
@@ -194,19 +194,19 @@ pub fn write_transtation(doc: &Document, fps: &Framerate) -> String {
             end = Time(fps.time_at_frame(frame, TimeType::End));
         }
         if i > 0 {
-            out.push_str("\r\n");
+            out.push('\n');
         }
         let _ = write!(
             out,
-            "SUB[{valign}{halign}{} {}>{}]\r\n{}\r\n",
+            "SUB[{valign}{halign}{} {}>{}]\n{}\n",
             if italic { 'I' } else { 'N' },
             smpte(fps, p.start, ':'),
             smpte(fps, end, ':'),
-            plain_text(&p.text, "\r\n")
+            plain_text(&p.text, "\n")
         );
     }
-    out.push_str("SUB[\r\n");
-    out
+    out.push_str("SUB[\n");
+    doc.default_ending.apply(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -244,17 +244,17 @@ fn ttxt_time(t: Time) -> String {
 /// an empty sample `default_duration` after the last line.
 pub fn write_ttxt(doc: &Document, default_duration: Time) -> String {
     let mut out = String::from(concat!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n",
-        "<TextStream version=\"1.1\">\r\n",
-        "  <TextStreamHeader width=\"400\" height=\"60\" layer=\"0\" translation_x=\"0\" translation_y=\"0\">\r\n",
-        "    <TextSampleDescription horizontalJustification=\"center\" verticalJustification=\"bottom\" backColor=\"0 0 0 0\" verticalText=\"no\" fillTextRegion=\"no\" continuousKaraoke=\"no\" scroll=\"None\">\r\n",
-        "      <FontTable>\r\n",
-        "        <FontTableEntry fontName=\"Sans\" fontID=\"1\"/>\r\n",
-        "      </FontTable>\r\n",
-        "      <TextBox top=\"0\" left=\"0\" bottom=\"60\" right=\"400\"/>\r\n",
-        "      <Style styles=\"Normal\" fontID=\"1\" fontSize=\"18\" color=\"ff ff ff ff\"/>\r\n",
-        "    </TextSampleDescription>\r\n",
-        "  </TextStreamHeader>\r\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<TextStream version=\"1.1\">\n",
+        "  <TextStreamHeader width=\"400\" height=\"60\" layer=\"0\" translation_x=\"0\" translation_y=\"0\">\n",
+        "    <TextSampleDescription horizontalJustification=\"center\" verticalJustification=\"bottom\" backColor=\"0 0 0 0\" verticalText=\"no\" fillTextRegion=\"no\" continuousKaraoke=\"no\" scroll=\"None\">\n",
+        "      <FontTable>\n",
+        "        <FontTableEntry fontName=\"Sans\" fontID=\"1\"/>\n",
+        "      </FontTable>\n",
+        "      <TextBox top=\"0\" left=\"0\" bottom=\"60\" right=\"400\"/>\n",
+        "      <Style styles=\"Normal\" fontID=\"1\" fontSize=\"18\" color=\"ff ff ff ff\"/>\n",
+        "    </TextSampleDescription>\n",
+        "  </TextStreamHeader>\n",
     ));
     let sample = |out: &mut String, at: Time, text: &str| {
         let _ = write!(
@@ -263,7 +263,7 @@ pub fn write_ttxt(doc: &Document, default_duration: Time) -> String {
             ttxt_time(at)
         );
         xml_escape(text, out);
-        out.push_str("</TextSample>\r\n");
+        out.push_str("</TextSample>\n");
     };
     let mut ps = pieces(doc);
     let last = ps.last().map_or(Time(0), |p| p.end);
@@ -280,11 +280,11 @@ pub fn write_ttxt(doc: &Document, default_duration: Time) -> String {
         {
             sample(&mut out, end, "");
         }
-        sample(&mut out, p.start, &plain_text(&p.text, "\r\n"));
+        sample(&mut out, p.start, &plain_text(&p.text, "\n"));
         prev_end = Some(p.end);
     }
-    out.push_str("</TextStream>\r\n");
-    out
+    out.push_str("</TextStream>\n");
+    doc.default_ending.apply(out)
 }
 
 /// TTXT 1.0 (text in a `text` attribute, rows in single quotes) or 1.1 (text as the content).
@@ -1078,6 +1078,13 @@ mod tests {
         let pal = Framerate::from_rational(25, 1, false).unwrap();
         assert_eq!(
             write_encore(&d, &pal),
+            "1 00:00:01:00 00:00:02:00 Hi\nthere\n"
+        );
+        // in the line ending of the file the lines came from
+        let mut crlf = d.clone();
+        crlf.default_ending = fs_core::text::LineEnding::CrLf;
+        assert_eq!(
+            write_encore(&crlf, &pal),
             "1 00:00:01:00 00:00:02:00 Hi\r\nthere\r\n"
         );
         let ntsc = Framerate::from_rational(30000, 1001, true).unwrap();
@@ -1091,7 +1098,7 @@ mod tests {
         let fps = Framerate::from_rational(25, 1, false).unwrap();
         assert_eq!(
             write_transtation(&d, &fps),
-            "SUB[9LN 00:00:00:00>00:00:00:24]\r\na\r\n\r\nSUB[9LI 00:00:01:00>00:00:02:00]\r\nb\r\nSUB[\r\n"
+            "SUB[9LN 00:00:00:00>00:00:00:24]\na\n\nSUB[9LI 00:00:01:00>00:00:02:00]\nb\nSUB[\n"
         );
     }
 

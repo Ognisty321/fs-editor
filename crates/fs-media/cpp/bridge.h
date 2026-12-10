@@ -45,6 +45,7 @@ std::unique_ptr<AudioSource> open_audio(rust::Str path, int32_t track, rust::Str
 AudioProps audio_props(const AudioSource &a);
 void audio_fill(AudioSource &a, int64_t start, rust::Slice<float> out);
 void audio_fill_mono(AudioSource &a, int64_t start, rust::Slice<int16_t> out);
+void audio_fill_mid_side(AudioSource &a, int64_t start, rust::Slice<int16_t> mid, rust::Slice<int16_t> side);
 bool audio_seeks(const AudioSource &a);
 /// The flag that stops the source's reads, to set from another thread.
 using AudioCancel = std::atomic_bool;

@@ -39,6 +39,14 @@ pub fn set_audio_delay(ms: i64) {
     AUDIO_DELAY.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether audio opened after it is set keeps its stereo picture, as Aegisub 3.5.1 plays it: a
+/// track of two channels or more then takes as much memory again. Off, every track is mono.
+static AUDIO_STEREO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_audio_stereo(on: bool) {
+    AUDIO_STEREO.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 use fs_audio::{
     AudioSource, FreqScale, Loading, PcmBuffer, Peak, PeakCache, Player, Spectrogram,
     SpectrumConfig, SpectrumView,
@@ -421,7 +429,8 @@ impl Audio {
             Some(Box::new(a) as Box<dyn AudioSource>)
         };
         let delay = AUDIO_DELAY.load(std::sync::atomic::Ordering::Relaxed);
-        let (pcm, loading) = PcmBuffer::load_in_background(Box::new(first), another, delay);
+        let stereo = AUDIO_STEREO.load(std::sync::atomic::Ordering::Relaxed);
+        let (pcm, loading) = PcmBuffer::load_in_background(Box::new(first), another, delay, stereo);
         Ok(Self::from_pcm(pcm, Some(loading)))
     }
 
@@ -464,17 +473,23 @@ impl Audio {
         self.peaks.pcm().rate()
     }
 
-    /// Aegisub's "Save audio clip": `[start_ms, end_ms)` as a mono 16-bit WAV.
+    /// Aegisub's "Save audio clip": `[start_ms, end_ms)` as a 16-bit WAV, of the two channels a
+    /// track kept in stereo plays and of the one a mono track has.
     pub fn save_clip(&self, path: &str, start_ms: i64, end_ms: i64) -> Result<(), String> {
         let pcm = self.peaks.pcm();
         if pcm.ms_to_sample(end_ms).min(pcm.len()) > pcm.ready() {
             return Err("the audio is still loading".to_string());
         }
-        let clip = pcm.slice(pcm.ms_to_sample(start_ms), pcm.ms_to_sample(end_ms));
+        let (start, end) = (pcm.ms_to_sample(start_ms), pcm.ms_to_sample(end_ms));
         let mut f = std::io::BufWriter::new(
             std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?,
         );
-        fs_audio::wav::write_i16(&mut f, pcm.rate(), 1, clip).map_err(|e| format!("{path}: {e}"))
+        if pcm.is_stereo() {
+            fs_audio::wav::write_i16(&mut f, pcm.rate(), 2, &pcm.stereo_slice(start, end))
+        } else {
+            fs_audio::wav::write_i16(&mut f, pcm.rate(), 1, pcm.slice(start, end))
+        }
+        .map_err(|e| format!("{path}: {e}"))
     }
 
     pub fn peaks(&self, start: f64, spp: f64, out: &mut [f32]) {
@@ -753,13 +768,24 @@ mod tests {
             |_, _| true,
         )
         .unwrap();
-        let one = fs_audio::PcmBuffer::load(&Channels(&src), |_, _| true).unwrap();
+        let one = fs_audio::PcmBuffer::load_stereo(&Channels(&src), |_, _| true).unwrap();
         eprintln!("one decoder through every channel: {:?}", t0.elapsed());
         let diff = (one.samples().iter().zip(a.peaks.pcm().samples()))
             .filter(|(a, b)| a != b)
             .count();
         eprintln!("differs in {diff} samples of {}", one.len());
         assert_eq!((diff, one.len()), (0, a.peaks.pcm().len()));
+        // and the stereo picture of a track with one: the side each way
+        assert_eq!(one.is_stereo(), a.peaks.pcm().is_stereo());
+        if let (Some(x), Some(y)) = (one.side(), a.peaks.pcm().side()) {
+            let diff = x.iter().zip(y).filter(|(a, b)| a != b).count();
+            let apart = x.iter().filter(|&&s| s != 0).count();
+            eprintln!(
+                "stereo: the side differs in {diff} samples, left is not right in {apart} of {}",
+                x.len()
+            );
+            assert_eq!((diff, x.len()), (0, y.len()));
+        }
         let (w, h) = (1600usize, 300usize);
         let mut peaks = vec![0f32; w * 3];
         let t0 = Instant::now();

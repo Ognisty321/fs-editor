@@ -255,10 +255,12 @@ The GUI reads environment variables that let it be tested without user input. Sm
 | `FSED_SMOKE_ACTION=id;id` | runs menu commands in order, e.g. `styleManager`, `fontCollector`, `macro:Strip tags/Strip tags` |
 | `FSED_SMOKE_TOOL=N` | enables visual tool N (0-based, in toolbar order under the video); needs `FSED_SMOKE_ROW` |
 | `FSED_SMOKE_CLICK=text` | clicks the button with this label in the open dialog |
+| `FSED_SMOKE_CLICK_MS` | when that click happens, in ms (default five sixths of `FSED_SMOKE_MS`): set it early to answer a question a file asks while it opens |
 | `FSED_SMOKE_EDITDBL=N` | double-clicks character N (0-based) of the line text in the edit box; needs `FSED_SMOKE_ROW` |
 | `FSED_SMOKE_DROP=file` | drops a file on the edit box |
 | `FSED_SMOKE_SET="key=value;..."` | sets options before start, e.g. `main/language=en` or `spell/lang=pl_PL`; `video/planes=false` converts frames on the CPU instead of in the shader |
 | `FSED_UPDATE_URL=url` | where "Check for updates" looks instead of GitHub, e.g. `file:///.../latest.json`; without it, smoke runs never touch the network |
+| `FSED_SMOKE_STALLS=file.txt` | notes every time the window's thread was away from its event loop for over 50 ms (`FSED_SMOKE_STALL_MS` for another limit), what the tab held at the shot, and after a playback (`FSED_SMOKE_ACTION=playPause`) how many of the frames gone through were shown; with `FSED_SMOKE_STALL_STACK=1` (Windows on x64) also the thread's stack at each stall, which names what froze the window |
 | `FSED_SMOKE_BENCH=file.txt` | times the window on the open file (showing a change, grid repaint, line change, typed character, undo/redo, page scroll, select all) and writes medians and worst cases; set `FSED_SMOKE_MS` to a few seconds |
 
 ```bash

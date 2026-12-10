@@ -60,16 +60,59 @@ local function join(dir, name)
 end
 
 local moon_loadstring
+-- moonscript.line_tables: the compiled line -> source position table of every .moon file
+-- loaded, by chunk name; the stack trace reads the .moon lines from it
+local moon_lines
 
+-- what compiles and keeps the compiled files, as they are before a script can replace them
+local loadstring, dump = loadstring, string.dump
+
+local function pack_lines(t)
+  local out, n = {}, 0
+  for line, pos in pairs(t or {}) do
+    if type(line) == 'number' and type(pos) == 'number' then
+      n = n + 1
+      out[n] = ('%d:%d'):format(line, pos)
+    end
+  end
+  return table.concat(out, ',')
+end
+
+local function unpack_lines(s)
+  local t = {}
+  for line, pos in s:gmatch('(%d+):(%d+)') do t[tonumber(line)] = tonumber(pos) end
+  return t
+end
+
+-- A file's code: from the compiled one of an earlier load when its text is the same (the
+-- host's auto4cache, as Aegisub 3.5.1 keeps), else compiled now and kept for the next.
 local function load_file(path)
   local text, canonical = fs.read_file(path)
   if not text then return nil, canonical end
   if text:sub(1, 3) == '\239\187\191' then text = text:sub(4) end
-  if canonical:lower():sub(-5) == '.moon' then
-    raw_moon[canonical] = text
-    return moon_loadstring(text, canonical)
+  local is_moon = canonical:lower():sub(-5) == '.moon'
+  if is_moon then raw_moon[canonical] = text end
+  local chunk, lines = fs.chunk_get(canonical, text, is_moon)
+  if chunk then
+    local f = loadstring(chunk, canonical)
+    if f then
+      if is_moon and moon_lines then moon_lines[canonical] = unpack_lines(lines) end
+      return f
+    end
   end
-  return loadstring(text, canonical)
+  local f, err
+  if is_moon then
+    f, err = moon_loadstring(text, canonical)
+  else
+    f, err = loadstring(text, canonical)
+  end
+  if f then
+    local ok, code = pcall(dump, f)
+    if ok then
+      fs.chunk_put(canonical, text, is_moon, code, is_moon and pack_lines(moon_lines and moon_lines[canonical]) or '')
+    end
+  end
+  return f, err
 end
 api.load_file = load_file
 
@@ -123,7 +166,15 @@ function include(name)
   if not f then
     raise(('Error loading Lua include "%s":\n%s'):format(name, tostring(err)))
   end
-  return f()
+  -- an error of the included file's own code says which include it came from (Aegisub 3.5.1);
+  -- its aegisub.cancel() stays a cancel
+  local function finish(ok, ...)
+    if ok then return ... end
+    local run_err = ...
+    if run_err == nil then error(nil, 0) end
+    raise(('Error running Lua include "%s":\n%s'):format(name, tostring(run_err)))
+  end
+  return finish(pcall(f))
 end
 
 -- Support files are loaded by exact path from ?data/automation/include so a
@@ -138,6 +189,8 @@ do
   assert(type(moon) == 'table', 'Bundled moonscript.lua did not return a module table')
   moon_loadstring = assert(moon.loadstring, 'Bundled moonscript.lua has no loadstring function')
   package.loaded.moonscript = moon
+  local ok, tables = pcall(require, 'moonscript.line_tables')
+  if ok and type(tables) == 'table' then moon_lines = tables end
 end
 
 -- Map a Lua line of compiled MoonScript back to the .moon source line.
@@ -212,7 +265,7 @@ aegisub = {
   lua_automation_version = 4,
   -- the Aegisub whose API this is (aegisub.version: its version string and numbers; `build`,
   -- a revision count, is absent as in a build that does not know its own)
-  version = { string = '3.5.0', major = 3, minor = 5, patch = 0 },
+  version = { string = '3.5.1', major = 3, minor = 5, patch = 1 },
 
   register_macro = function(name, description, process, validate, is_active)
     name = check_string(name, 1, 'register_macro')

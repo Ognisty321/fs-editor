@@ -48,11 +48,14 @@ AudioView::AudioView(AudioBox *box) : QRhiWidget(box), m_box(box) {
 void AudioView::initialize(QRhiCommandBuffer *) {
     if (m_wave.ready()) return;
     auto *u = rhi()->nextResourceUpdateBatch();
+    // Textures for the quads to be made with, and nothing in them, as in the video's view: the
+    // first render gives each its picture at the picture's size. A picture put in here would wait
+    // in `u` for that render, which makes the overlay's texture again at the view's size, and be
+    // written to a deleted one.
     m_data.reset(rhi()->newTexture(QRhiTexture::RGBA32F, QSize(1, 1)));
     m_data->create();
-    QImage blank(4, 4, QImage::Format_RGBA8888_Premultiplied);
-    blank.fill(Qt::transparent);
-    uploadImage(rhi(), m_overlayTex, blank, u);
+    m_overlayTex.reset(rhi()->newTexture(QRhiTexture::RGBA8, QSize(16, 16)));
+    m_overlayTex->create();
     auto *rp = renderTarget()->renderPassDescriptor();
     m_wave.init(rhi(), rp, sampleCount(), ":/shaders/audio.frag.qsb", false, false, m_data.get(), u);
     m_overlay.init(rhi(), rp, sampleCount(), ":/shaders/texture.frag.qsb", true, false, m_overlayTex.get(), u);
@@ -65,6 +68,7 @@ void AudioView::releaseResources() {
     m_overlay.release();
     m_data.reset();
     m_overlayTex.reset();
+    if (m_pendingInit) m_pendingInit->release(); // never sent: its buffers are gone now
     m_pendingInit = nullptr;
 }
 
@@ -101,7 +105,7 @@ void AudioView::render(QRhiCommandBuffer *cb) {
             fmt = QRhiTexture::RGBA32F;
         }
         if (m_data->pixelSize() != sz || m_data->format() != fmt) {
-            m_data.reset(rhi()->newTexture(fmt, sz));
+            replaceTexture(m_data, rhi()->newTexture(fmt, sz));
             m_data->create();
             m_wave.setTexture(m_data.get());
         }
@@ -179,18 +183,23 @@ void AudioView::paintOverlay(QPainter &p) {
         for (qint64 t = std::max<qint64>(0, l) / 1000 * 1000; t <= r; t += 1000) p.drawLine(b.xOf(t), RulerH, b.xOf(t), h);
     }
     auto *video = b.m_tab->video();
-    p.setPen(QPen(col(theme::AudioKeyframe), 1, Qt::DashLine));
-    for (qint64 kf : b.m_tab->keyframes()) {
-        const qint64 t = video->hasVideo() ? video->timeAtStart(kf) : -1; // where snapping puts a line
-        // Aegisub's Keyframes in Dialogue Mode and in Karaoke Mode
-        if (t < l || t > r || !st.value(b.m_karaoke ? "audio/drawKeyframesKaraoke" : "audio/drawKeyframes", true).toBool())
-            continue;
-        p.drawLine(b.xOf(t), RulerH, b.xOf(t), h);
+    // Aegisub's Keyframes in Dialogue Mode and in Karaoke Mode
+    if (video->hasVideo() && st.value(b.m_karaoke ? "audio/drawKeyframesKaraoke" : "audio/drawKeyframes", true).toBool()) {
+        p.setPen(QPen(col(theme::AudioKeyframe), 1, Qt::DashLine));
+        for (qint64 kf : b.m_tab->keyframes()) {
+            const qint64 t = video->timeAtStart(kf); // where snapping puts a line
+            if (t >= l && t <= r) p.drawLine(b.xOf(t), RulerH, b.xOf(t), h);
+        }
     }
-    // inactive lines: shaded, with dotted boundaries; those a Ctrl+drag takes along go with the marker
-    p.setPen(QPen(col(theme::AudioInactive), 1, Qt::DotLine));
+    // Inactive lines: shaded, with dotted boundaries; those a Ctrl+drag takes along go with the
+    // marker. A typeset sign is thousands of lines over the same seconds, so what is drawn is the
+    // columns they cover and the columns their boundaries fall on, each once, and not a rectangle
+    // and two lines for every one of them: the work of a view's width whatever the script holds,
+    // and, as in Aegisub's style ranges, no darker where lines overlap.
     const auto &inactive = b.inactiveLines();
     const qint64 linkedAt = b.m_linkMarker == 1 ? b.m_selStart : b.m_selEnd;
+    m_cover.assign(size_t(w) + 1, 0); // +1 at a covered run's first column, -1 after its last
+    m_edge.assign(size_t(w), 0);
     for (size_t k = 0; k < inactive.size(); ++k) {
         auto [start, end] = inactive[k];
         if (b.m_linkMarker) {
@@ -200,9 +209,26 @@ void AudioView::paintOverlay(QPainter &p) {
             if (start > end) std::swap(start, end);
         }
         if (end < l || start > r) continue;
-        p.fillRect(QRect(QPoint(b.xOf(start), RulerH), QPoint(b.xOf(end), h)), QColor(0x80, 0x80, 0x90, 48));
+        if (const int x0 = std::max(0, b.xOf(start)), x1 = std::min(w - 1, b.xOf(end)); x0 <= x1) {
+            ++m_cover[size_t(x0)];
+            --m_cover[size_t(x1) + 1];
+        }
         for (qint64 t : {start, end})
-            if (t >= l && t <= r) p.drawLine(b.xOf(t), RulerH, b.xOf(t), h);
+            if (const int x = b.xOf(t); t >= l && t <= r && x >= 0 && x < w) m_edge[size_t(x)] = 1;
+    }
+    const QColor covered(0x80, 0x80, 0x90, 48);
+    for (int x = 0, depth = 0, from = 0; x <= w; ++x) {
+        const int now = x < w ? depth + m_cover[size_t(x)] : 0;
+        if (!depth && now) from = x;
+        if (depth && !now) p.fillRect(from, RulerH, x - from, h - RulerH, covered);
+        depth = now;
+    }
+    m_lines.clear();
+    for (int x = 0; x < w; ++x)
+        if (m_edge[size_t(x)]) m_lines.append(QLine(x, RulerH, x, h));
+    if (!m_lines.isEmpty()) {
+        p.setPen(QPen(col(theme::AudioInactive), 1, Qt::DotLine));
+        p.drawLines(m_lines);
     }
     // karaoke
     if (b.m_karaoke && !b.m_syl.empty()) {

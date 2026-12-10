@@ -620,6 +620,14 @@ impl Audio {
         Ok(bridge::audio_fill_mono(g.pin_mut(), start, out)?)
     }
 
+    /// [`read_mono`](Self::read_mono) with the stereo picture: in `side`, as long as `mid`, the
+    /// channels on the left less the ones on the right over the number of channels, by the
+    /// layout the track has. Left is their sum and right their difference.
+    pub fn read_mid_side(&self, start: i64, mid: &mut [i16], side: &mut [i16]) -> Result<()> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(bridge::audio_fill_mid_side(g.pin_mut(), start, mid, side)?)
+    }
+
     /// False once BestSource gave up on seeking in this track (AC-3, DTS-HD MA): a read away
     /// from the last one then decodes from the start of the file.
     pub fn seeks(&self) -> bool {
@@ -654,6 +662,12 @@ impl fs_audio::AudioSource for Audio {
     fn fill_mono(&self, start: i64, out: &mut [i16]) {
         if self.read_mono(start, out).is_err() {
             out.fill(0);
+        }
+    }
+    fn fill_mid_side(&self, start: i64, mid: &mut [i16], side: &mut [i16]) {
+        if self.read_mid_side(start, mid, side).is_err() {
+            mid.fill(0);
+            side.fill(0);
         }
     }
     fn seeks(&self) -> bool {

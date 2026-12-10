@@ -46,7 +46,8 @@ PropertiesDialog::PropertiesDialog(TabPanel *tab) : QDialog(tab), m_tab(tab) {
     res->addWidget(m_w);
     res->addWidget(new QLabel("x", this));
     res->addWidget(m_h);
-    // Aegisub's From video buttons: the resolutions and the matrix of the video open
+    // Aegisub's From video buttons: the resolutions (the one the video is shown at, which is not the
+    // stored one for anamorphic video) and the matrix of the video open
     const auto fromVideo = [this](QBoxLayout *row, auto set) {
         auto *b = new QPushButton(tr("From video"), this);
         b->setEnabled(m_tab->video()->hasVideo());
@@ -55,8 +56,8 @@ PropertiesDialog::PropertiesDialog(TabPanel *tab) : QDialog(tab), m_tab(tab) {
         return b;
     };
     fromVideo(res, [this] {
-        m_w->setValue(m_tab->video()->info().width);
-        m_h->setValue(m_tab->video()->info().height);
+        m_w->setValue(m_tab->video()->displaySize().width());
+        m_h->setValue(m_tab->video()->displaySize().height());
     });
     f->addRow(tr("Resolution"), res);
     m_lw = spin(fs::q(s.info_value("LayoutResX")));
@@ -66,8 +67,8 @@ PropertiesDialog::PropertiesDialog(TabPanel *tab) : QDialog(tab), m_tab(tab) {
     lres->addWidget(new QLabel("x", this));
     lres->addWidget(m_lh);
     auto *layoutFromVideo = fromVideo(lres, [this] {
-        m_lw->setValue(m_tab->video()->info().width);
-        m_lh->setValue(m_tab->video()->info().height);
+        m_lw->setValue(m_tab->video()->displaySize().width());
+        m_lh->setValue(m_tab->video()->displaySize().height());
     });
     // Kainote's linked resolutions: a layout resolution set follows the script's
     auto *link = new QToolButton(this);

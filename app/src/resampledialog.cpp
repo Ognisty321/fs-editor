@@ -59,9 +59,11 @@ ResampleDialog::ResampleDialog(TabPanel *tab) : QDialog(tab) {
         sm->setCurrentText(scriptMatrix);
         dm->setCurrentText(videoMatrix);
     }
+    // the resolution the video is shown at, as the script properties have it (Aegisub 3.5.1; the
+    // stored one before, which for anamorphic video is another)
     const bool video = tab->video()->hasVideo();
-    const int vw = video ? tab->video()->info().width : fi.play_res_x;
-    const int vh = video ? tab->video()->info().height : fi.play_res_y;
+    const int vw = video ? tab->video()->displaySize().width() : fi.play_res_x;
+    const int vh = video ? tab->video()->displaySize().height() : fi.play_res_y;
     sx->setValue(fi.play_res_x);
     sy->setValue(fi.play_res_y);
     dx->setValue(vw);

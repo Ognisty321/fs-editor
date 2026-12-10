@@ -65,6 +65,16 @@ fn user_dir() -> PathBuf {
         .join("fs-editor")
 }
 
+/// `?cache`: what can be made again, the compiled scripts among it.
+fn cache_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("fs-editor")
+}
+
 fn parse_rows(s: &str, n: usize) -> Result<Vec<usize>> {
     let mut rows = Vec::new();
     for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
@@ -93,10 +103,16 @@ fn pick(names: &[String], want: &str, kind: &str) -> Result<usize> {
 }
 
 pub fn run(a: LuaArgs) -> Result<ExitCode> {
-    let paths = Paths::new(
+    // a user directory of the caller's holds everything of the run, its cache too (Aegisub's
+    // AEGISUB_USER_DIR); the platform's own has the platform's cache directory beside it
+    let own_user = a.user.is_some();
+    let mut paths = Paths::new(
         a.data.unwrap_or_else(data_dir),
         a.user.unwrap_or_else(user_dir),
     );
+    if !own_user {
+        paths.cache = cache_dir();
+    }
     let env = Env::new(paths, Arc::new(StderrHost));
     env.trace_level
         .store(a.trace_level, std::sync::atomic::Ordering::Relaxed);

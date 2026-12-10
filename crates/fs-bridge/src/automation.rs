@@ -530,6 +530,12 @@ impl Automation {
             .cache_dir = dir.to_owned();
     }
 
+    /// The directory behind `?cache` (and the `?local` of older scripts), for scripts loaded
+    /// after this; their compiled files are kept in its `auto4cache`.
+    pub fn set_cache_token(&mut self, dir: &str) {
+        self.env.paths.cache = PathBuf::from(dir);
+    }
+
     pub fn set_search_paths(&mut self, autoload: &str, include: &str) {
         self.env.paths.set_search(autoload, include);
     }

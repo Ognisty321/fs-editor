@@ -239,20 +239,23 @@ pub fn load_bytes(bytes: &[u8], ext: Option<&str>, opts: &LoadOptions) -> Result
             d.bom = dec.bom;
             (d, w)
         }
-        Format::Srt => (from_subs(simple::parse_srt(&text)), Vec::new()),
-        Format::Vtt => (from_subs(simple::parse_vtt(&text)), Vec::new()),
-        Format::Mpl2 => (from_subs(simple::parse_mpl2(&text)), Vec::new()),
+        Format::Srt => (from_text(simple::parse_srt(&text), &text), Vec::new()),
+        Format::Vtt => (from_text(simple::parse_vtt(&text), &text), Vec::new()),
+        Format::Mpl2 => (from_text(simple::parse_mpl2(&text), &text), Vec::new()),
         Format::MicroDvd => {
             let (subs, fps) = simple::parse_microdvd(&text, &opts.fps);
             declared_fps = fps;
-            (from_subs(subs), Vec::new())
+            (from_text(subs, &text), Vec::new())
         }
         Format::Tmp => (
-            from_subs(simple::parse_tmp(&text, opts.tmp_max_duration)),
+            from_text(simple::parse_tmp(&text, opts.tmp_max_duration), &text),
             Vec::new(),
         ),
         Format::Ttxt => (
-            from_subs(export::parse_ttxt(&text).ok_or(Error::UnknownFormat)?),
+            from_text(
+                export::parse_ttxt(&text).ok_or(Error::UnknownFormat)?,
+                &text,
+            ),
             Vec::new(),
         ),
     };
@@ -352,14 +355,24 @@ pub fn write_plain_text(doc: &Document) -> String {
             out += ": ";
         }
         out += &text;
-        out += "\r\n";
+        out += "\n";
     }
-    out
+    doc.default_ending.apply(out)
+}
+
+/// The document of a file in a simple format: its lines, and the line ending the file has, which
+/// a save of it keeps.
+fn from_text(subs: Vec<Sub>, text: &str) -> Document {
+    document_of(subs, fs_core::text::ending_of(text))
 }
 
 /// Build an ASS document (default style, 1920×1080) from simple subtitles.
 pub fn from_subs(subs: Vec<Sub>) -> Document {
-    let mut doc = Document::new();
+    document_of(subs, fs_core::text::LineEnding::default_for_new())
+}
+
+fn document_of(subs: Vec<Sub>, ending: fs_core::text::LineEnding) -> Document {
+    let mut doc = Document::with_ending(ending);
     doc.remove_event(0);
     for s in subs {
         doc.push_event(Event::dialogue(s.start, s.end, "Default", &s.text));
@@ -457,7 +470,11 @@ pub fn save_bytes(doc: &Document, format: Format, opts: &SaveOptions) -> Vec<u8>
     encoding::encode(&save_text(doc, format, opts), opts.encoding, opts.bom)
 }
 
+/// In the line ending the document has: the one of the file it was read from, LF for a new one
+/// (Aegisub 3.5.1 writes LF everywhere; a file that has CRLF is not rewritten to it line by line
+/// here).
 fn save_text(doc: &Document, format: Format, opts: &SaveOptions) -> String {
+    let lines = |text: String| doc.default_ending.apply(text);
     match format {
         // an SSA script saved as ASS becomes one, and the other way (Aegisub)
         Format::Ass if doc.version() == AssVersion::Ssa => {
@@ -467,13 +484,15 @@ fn save_text(doc: &Document, format: Format, opts: &SaveOptions) -> String {
             convert(doc, AssVersion::Ssa).to_ass_string()
         }
         Format::Ass | Format::Ssa => doc.to_ass_string(),
-        Format::Srt => simple::write_srt(&to_subs(doc)),
-        Format::Vtt => simple::write_vtt(&to_subs(doc)),
-        Format::Mpl2 => simple::write_mpl2(&to_subs(doc)),
-        Format::MicroDvd => {
-            simple::write_microdvd(&to_subs(doc), &opts.fps, opts.microdvd_fps_header)
-        }
-        Format::Tmp => simple::write_tmp(&to_subs(doc)),
+        Format::Srt => lines(simple::write_srt(&to_subs(doc))),
+        Format::Vtt => lines(simple::write_vtt(&to_subs(doc))),
+        Format::Mpl2 => lines(simple::write_mpl2(&to_subs(doc))),
+        Format::MicroDvd => lines(simple::write_microdvd(
+            &to_subs(doc),
+            &opts.fps,
+            opts.microdvd_fps_header,
+        )),
+        Format::Tmp => lines(simple::write_tmp(&to_subs(doc))),
         Format::Ttxt => export::write_ttxt(doc, opts.default_duration),
     }
 }
@@ -579,10 +598,15 @@ pub fn save_file(
     if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
         return Err(Error::ReadOnly);
     }
-    // write atomically: temp file + rename
+    // write atomically: temp file + rename. The temp file's name is this save's alone (Aegisub
+    // 3.5.1 names its own by the thread): an autosave, another window or another instance
+    // writing the same file at the same moment each rename a whole file into place.
+    static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = path.with_extension(format!(
-        "{}.fs-tmp",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("")
+        "{}.{}-{}.fs-tmp",
+        path.extension().and_then(|e| e.to_str()).unwrap_or(""),
+        std::process::id(),
+        SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let written = std::fs::write(&tmp, &bytes).and_then(|()| {
         // a player or a virus scanner holding the file a moment fails the rename: Aegisub tries 10 times
@@ -724,7 +748,7 @@ mod tests {
         // and back, as Aegisub writes it (an actor column on every line, empty lines left out)
         assert_eq!(
             write_plain_text(d),
-            "Anna: Hi there\r\nAnna: and more\r\n# : a note\r\nBob: Yes: sure\r\n"
+            "Anna: Hi there\nAnna: and more\n# : a note\nBob: Yes: sure\n"
         );
     }
 
@@ -750,10 +774,7 @@ mod tests {
             save_file(&doc("zażółć"), &p, Format::Srt, &opts).unwrap(),
             (cp1250, false)
         );
-        assert_eq!(
-            std::fs::read(&p).unwrap()[34..],
-            *b"za\xbf\xf3\xb3\xe6\r\n\r\n"
-        );
+        assert_eq!(std::fs::read(&p).unwrap()[32..], *b"za\xbf\xf3\xb3\xe6\n\n");
         assert_eq!(
             save_file(&doc("zażółć ★"), &p, Format::Srt, &opts).unwrap(),
             (UTF_8, true)
@@ -761,6 +782,55 @@ mod tests {
         let l = load_file(&p, &LoadOptions::default()).unwrap();
         assert_eq!(l.doc.event(0).unwrap().text, "zażółć ★");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Aegisub 3.5.1 writes LF everywhere. So does a new file here; one that was read keeps the
+    /// line ending it has, in every format.
+    #[test]
+    fn a_saved_file_keeps_its_line_ending() {
+        let opts = SaveOptions {
+            bom: false,
+            fps: Framerate::from_rational(25, 1, false).unwrap(),
+            ..Default::default()
+        };
+        let load = |text: &str, ext: &str| {
+            load_bytes(text.as_bytes(), Some(ext), &LoadOptions::default()).unwrap()
+        };
+        let cases = [
+            ("srt", "1\n00:00:01,000 --> 00:00:02,000\none\ntwo\n\n"),
+            ("vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\none\n"),
+            ("txt", "[10][20]one|two\n[30][40]three\n"),
+            ("sub", "{1}{1}25\n{25}{50}one|two\n"),
+            ("tmp", "0:00:01:one\n0:00:03:two\n"),
+        ];
+        for (ext, lf) in cases {
+            for ending in ["\n", "\r\n"] {
+                let text = lf.replace('\n', ending);
+                let l = load(&text, ext);
+                let out = String::from_utf8(save_bytes(&l.doc, l.format, &opts)).unwrap();
+                assert_eq!(out, text, "{ext} with {ending:?}");
+                // and so does what it is converted to
+                let srt = String::from_utf8(save_bytes(&l.doc, Format::Srt, &opts)).unwrap();
+                assert_eq!(srt.contains("\r\n"), ending == "\r\n", "{ext} as SRT");
+                let ass = String::from_utf8(save_bytes(&l.doc, Format::Ass, &opts)).unwrap();
+                assert_eq!(ass.contains("\r\n"), ending == "\r\n", "{ext} as ASS");
+            }
+        }
+        // an ASS file's own lines stay as they are, and the ones added take its ending
+        let ass = "[Script Info]\r\nScriptType: v4.00+\r\n\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,a\r\n";
+        let mut l = load(ass, "ass");
+        l.doc
+            .push_event(Event::dialogue(Time(3000), Time(4000), "Default", "b"));
+        let out = String::from_utf8(save_bytes(&l.doc, Format::Ass, &opts)).unwrap();
+        assert!(out.starts_with(ass) && out.ends_with(",,b\r\n"), "{out:?}");
+        assert!(!out.replace("\r\n", "").contains('\n'));
+        // a new file: LF, whatever the platform
+        let new = Document::new();
+        for format in [Format::Ass, Format::Srt, Format::Mpl2, Format::Ttxt] {
+            let out = String::from_utf8(save_bytes(&new, format, &opts)).unwrap();
+            assert!(out.contains('\n') && !out.contains('\r'), "{format:?}");
+        }
+        assert!(!write_plain_text(&load(ass, "ass").doc).contains("\na\n"));
     }
 
     #[test]
@@ -822,7 +892,15 @@ mod tests {
         perm.set_readonly(false);
         std::fs::set_permissions(&p, perm).unwrap();
         assert!(save_file(&doc, &p, Format::Srt, &SaveOptions::default()).is_ok());
-        assert!(!p.with_extension("srt.fs-tmp").exists());
+        // neither save left its temp file beside the user's
+        let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+        let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(&stem) && n.ends_with(".fs-tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
         std::fs::remove_file(p).ok();
     }
 

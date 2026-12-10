@@ -24,6 +24,7 @@ extern "C" {
 #include <ass/ass.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -42,13 +43,15 @@ std::string meta(const std::map<std::string, std::string> &m, const char *key) {
 }
 
 /// Index file name like Aegisub's: <name>_<hash of path>_<mtime>, so moving
-/// or modifying the file never reuses a stale index.
+/// or modifying the file never reuses a stale index. The path is hashed without its `.` and `..`
+/// (Aegisub 3.5.1): a video a script names as `../video.mkv` and the same one opened from its
+/// folder share one index instead of each being indexed.
 std::filesystem::path cache_file(const std::filesystem::path &file, const std::filesystem::path &dir) {
     if (dir.empty())
         return {};
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    auto abs = std::filesystem::absolute(file, ec).u8string();
+    auto abs = std::filesystem::absolute(file, ec).lexically_normal().u8string();
     uint64_t h = 1469598103934665603ull;  // FNV-1a
     for (char8_t c : abs) {
         h ^= static_cast<uint8_t>(c);
@@ -1278,43 +1281,124 @@ int16_t mono16(float sum, int channels) {
     return v != v ? int16_t{0} : static_cast<int16_t>(std::clamp(v, -32768.f, 32767.f));
 }
 
+// `count` frames of `ch` channels, sample `c` of frame `i` being at(i, c): their mean in `mid`
+// and, when a `side` is asked for, the channels on the left less the ones on the right (`pan`)
+// over as many.
+template <class At>
+void downmix(int ch, int64_t count, int16_t *mid, int16_t *side, const float *pan, At at) {
+    if (!side) {
+        for (int64_t i = 0; i < count; ++i) {
+            float sum = 0;
+            for (int c = 0; c < ch; ++c)
+                sum += at(i, c);
+            mid[i] = mono16(sum, ch);
+        }
+        return;
+    }
+    for (int64_t i = 0; i < count; ++i) {
+        float sum = 0, diff = 0;
+        for (int c = 0; c < ch; ++c) {
+            const float x = at(i, c);
+            sum += x;
+            diff += x * pan[c];
+        }
+        mid[i] = mono16(sum, ch);
+        side[i] = mono16(diff, ch);
+    }
+}
+
 template <class T, class F>
-void mix(const AVFrame *f, int64_t from, int64_t count, int16_t *out, F to_float) {
+void mix(const AVFrame *f, int64_t from, int64_t count, int16_t *mid, int16_t *side, const float *pan, F to_float) {
     const int ch = f->ch_layout.nb_channels;
     if (av_sample_fmt_is_planar(static_cast<AVSampleFormat>(f->format))) {
-        for (int64_t i = 0; i < count; ++i) {
-            float sum = 0;
-            for (int c = 0; c < ch; ++c) {
-                T v;
-                std::memcpy(&v, f->extended_data[c] + (from + i) * sizeof(T), sizeof(T));
-                sum += to_float(v);
-            }
-            out[i] = mono16(sum, ch);
-        }
+        downmix(ch, count, mid, side, pan, [&](int64_t i, int c) {
+            T v;
+            std::memcpy(&v, f->extended_data[c] + (from + i) * sizeof(T), sizeof(T));
+            return to_float(v);
+        });
     } else {
         const uint8_t *p = f->extended_data[0] + from * ch * sizeof(T);
-        for (int64_t i = 0; i < count; ++i) {
-            float sum = 0;
-            for (int c = 0; c < ch; ++c, p += sizeof(T)) {
-                T v;
-                std::memcpy(&v, p, sizeof(T));
-                sum += to_float(v);
-            }
-            out[i] = mono16(sum, ch);
-        }
+        downmix(ch, count, mid, side, pan, [&](int64_t i, int c) {
+            T v;
+            std::memcpy(&v, p + (i * ch + c) * sizeof(T), sizeof(T));
+            return to_float(v);
+        });
     }
+}
+
+// Which side a channel plays on: 1 the left, -1 the right, 0 both.
+float side_of(AVChannel c) {
+    switch (c) {
+    case AV_CHAN_FRONT_LEFT:
+    case AV_CHAN_BACK_LEFT:
+    case AV_CHAN_FRONT_LEFT_OF_CENTER:
+    case AV_CHAN_SIDE_LEFT:
+    case AV_CHAN_TOP_FRONT_LEFT:
+    case AV_CHAN_TOP_BACK_LEFT:
+    case AV_CHAN_STEREO_LEFT:
+    case AV_CHAN_WIDE_LEFT:
+    case AV_CHAN_SURROUND_DIRECT_LEFT:
+    case AV_CHAN_TOP_SIDE_LEFT:
+    case AV_CHAN_BOTTOM_FRONT_LEFT: return 1.f;
+    case AV_CHAN_FRONT_RIGHT:
+    case AV_CHAN_BACK_RIGHT:
+    case AV_CHAN_FRONT_RIGHT_OF_CENTER:
+    case AV_CHAN_SIDE_RIGHT:
+    case AV_CHAN_TOP_FRONT_RIGHT:
+    case AV_CHAN_TOP_BACK_RIGHT:
+    case AV_CHAN_STEREO_RIGHT:
+    case AV_CHAN_WIDE_RIGHT:
+    case AV_CHAN_SURROUND_DIRECT_RIGHT:
+    case AV_CHAN_TOP_SIDE_RIGHT:
+    case AV_CHAN_BOTTOM_FRONT_RIGHT: return -1.f;
+    default: return 0.f;
+    }
+}
+
+// The side of each channel of a layout. One that does not say where its channels are is taken
+// for the default layout of as many, and when there is none for a pair followed by the rest.
+void pan_of(const AVChannelLayout &layout, std::vector<float> &pan) {
+    const int ch = std::max(layout.nb_channels, 0);
+    pan.assign(static_cast<size_t>(ch), 0.f);
+    AVChannelLayout standard{};
+    const AVChannelLayout *l = &layout;
+    if (layout.order == AV_CHANNEL_ORDER_UNSPEC) {
+        av_channel_layout_default(&standard, ch);
+        l = &standard;
+    }
+    if (l->order == AV_CHANNEL_ORDER_UNSPEC) {
+        if (ch >= 2)
+            pan[0] = 1.f, pan[1] = -1.f;
+    } else {
+        for (int c = 0; c < ch; ++c)
+            pan[static_cast<size_t>(c)] = side_of(av_channel_layout_channel_from_index(l, static_cast<unsigned>(c)));
+    }
+    av_channel_layout_uninit(&standard);
 }
 
 } // namespace
 
 void AudioSource::fill_mono(int64_t start, std::span<int16_t> out) {
-    std::ranges::fill(out, int16_t{0});
+    fill16(start, out.data(), nullptr, static_cast<int64_t>(out.size()));
+}
+
+void AudioSource::fill_mid_side(int64_t start, std::span<int16_t> mid, std::span<int16_t> side) {
+    if (mid.size() != side.size())
+        throw MediaError("a side for every sample");
+    fill16(start, mid.data(), side.data(), static_cast<int64_t>(mid.size()));
+}
+
+void AudioSource::fill16(int64_t start, int16_t *o, int16_t *side, int64_t count) {
+    std::fill_n(o, count, int16_t{0});
+    if (side)
+        std::fill_n(side, count, int16_t{0});
     // in the track's own samples, as BestSource numbers its frames: without the delay
-    int64_t s = start - delay_, count = static_cast<int64_t>(out.size());
-    int16_t *o = out.data();
+    int64_t s = start - delay_;
     if (s < 0) {
         const int64_t silent = std::min(count, -s);
         o += silent;
+        if (side)
+            side += silent;
         count -= silent;
         s = 0;
     }
@@ -1324,6 +1408,12 @@ void AudioSource::fill_mono(int64_t start, std::span<int16_t> out) {
     if (script_) {
         // the script's samples as fill_f32 gives them, a piece at a time
         const int ch = info_.channels;
+        if (side && pan_.size() != static_cast<size_t>(ch)) {
+            AVChannelLayout none{};
+            none.order = AV_CHANNEL_ORDER_UNSPEC;
+            none.nb_channels = ch;
+            pan_of(none, pan_);
+        }
         while (count > 0) {
             if (cancel_->load())
                 throw MediaError("canceled");
@@ -1331,13 +1421,10 @@ void AudioSource::fill_mono(int64_t start, std::span<int16_t> out) {
             script_buf_.resize(static_cast<size_t>(take) * ch);
             script_->samples(s, take, script_buf_.data());
             const float *p = script_buf_.data();
-            for (int64_t i = 0; i < take; ++i) {
-                float sum = 0;
-                for (int c = 0; c < ch; ++c)
-                    sum += *p++;
-                o[i] = mono16(sum, ch);
-            }
+            downmix(ch, take, o, side, pan_.data(), [&](int64_t i, int c) { return p[i * ch + c]; });
             o += take;
+            if (side)
+                side += take;
             s += take;
             count -= take;
         }
@@ -1360,17 +1447,35 @@ void AudioSource::fill_mono(int64_t start, std::span<int16_t> out) {
         first += f->nb_samples;
         if (from < 0 || take <= 0 || f->ch_layout.nb_channels <= 0)
             continue;
+        if (side) {
+            // where this frame's channels are: worked out again only when a frame has another layout
+            const AVChannelLayout &l = f->ch_layout;
+            const uint64_t mask = l.order == AV_CHANNEL_ORDER_NATIVE ? l.u.mask : 0;
+            if (pan_.size() != static_cast<size_t>(l.nb_channels) || pan_order_ != static_cast<int>(l.order) ||
+                pan_mask_ != mask || l.order == AV_CHANNEL_ORDER_CUSTOM) {
+                pan_of(l, pan_);
+                pan_order_ = static_cast<int>(l.order);
+                pan_mask_ = mask;
+            }
+        }
+        const float *pan = pan_.data();
         switch (av_get_packed_sample_fmt(static_cast<AVSampleFormat>(f->format))) {
-        case AV_SAMPLE_FMT_U8: mix<uint8_t>(f, from, take, o, [](uint8_t v) { return (int(v) - 128) / 128.f; }); break;
-        case AV_SAMPLE_FMT_S16: mix<int16_t>(f, from, take, o, [](int16_t v) { return v / 32768.f; }); break;
-        case AV_SAMPLE_FMT_S32:
-            mix<int32_t>(f, from, take, o, [](int32_t v) { return static_cast<float>(v / 2147483648.0); });
+        case AV_SAMPLE_FMT_U8:
+            mix<uint8_t>(f, from, take, o, side, pan, [](uint8_t v) { return (int(v) - 128) / 128.f; });
             break;
-        case AV_SAMPLE_FMT_FLT: mix<float>(f, from, take, o, [](float v) { return v; }); break;
-        case AV_SAMPLE_FMT_DBL: mix<double>(f, from, take, o, [](double v) { return static_cast<float>(v); }); break;
+        case AV_SAMPLE_FMT_S16: mix<int16_t>(f, from, take, o, side, pan, [](int16_t v) { return v / 32768.f; }); break;
+        case AV_SAMPLE_FMT_S32:
+            mix<int32_t>(f, from, take, o, side, pan, [](int32_t v) { return static_cast<float>(v / 2147483648.0); });
+            break;
+        case AV_SAMPLE_FMT_FLT: mix<float>(f, from, take, o, side, pan, [](float v) { return v; }); break;
+        case AV_SAMPLE_FMT_DBL:
+            mix<double>(f, from, take, o, side, pan, [](double v) { return static_cast<float>(v); });
+            break;
         default: throw MediaError("unsupported sample size");
         }
         o += take;
+        if (side)
+            side += take;
         s += take;
         count -= take;
     }

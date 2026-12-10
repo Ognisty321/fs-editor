@@ -6,6 +6,7 @@
 //! karaskel/kara-templater and DependencyControl run unchanged. The spec is
 //! `docs/research/automation4.md`.
 
+mod chunks;
 mod extents;
 mod native;
 mod regex;
@@ -34,7 +35,11 @@ const PRELUDE: &str = include_str!("prelude.lua");
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub user: PathBuf,
-    pub local: PathBuf,
+    /// `?cache`, which scripts written for an older Aegisub call `?local`: files that can be
+    /// made again. Also holds the compiled scripts (`auto4cache`).
+    pub cache: PathBuf,
+    /// `?state`: what should outlive a restart but is no setting (histories, logs).
+    pub state: PathBuf,
     /// Holds `automation/include` (the bundled modules) and `automation/autoload`.
     pub data: PathBuf,
     pub temp: PathBuf,
@@ -45,7 +50,8 @@ pub struct Paths {
 
 impl Paths {
     /// Standard layout: `?user/automation/{autoload,include}` before the
-    /// bundled `?data/automation/{autoload,include}` (Aegisub defaults).
+    /// bundled `?data/automation/{autoload,include}` (Aegisub defaults). `?cache` and `?state`
+    /// are the user directory too (Aegisub's `SetUserDir`) until the host names its own.
     pub fn new(data: PathBuf, user: PathBuf) -> Paths {
         Paths {
             autoload: vec![
@@ -56,7 +62,8 @@ impl Paths {
                 user.join("automation").join("include"),
                 data.join("automation").join("include"),
             ],
-            local: user.clone(),
+            cache: user.clone(),
+            state: user.clone(),
             dictionary: data.join("dictionaries"),
             // no trailing separator, like boost's temp_directory_path in Aegisub
             temp: std::env::temp_dir().components().collect(),
@@ -96,12 +103,15 @@ impl Paths {
     pub fn decode(&self, p: &str, ctx: Option<&Context>) -> String {
         let dir_of =
             |f: &Option<PathBuf>| f.as_ref().and_then(|f| f.parent().map(Path::to_path_buf));
-        let tokens: [(&str, Option<PathBuf>); 8] = [
+        let tokens: [(&str, Option<PathBuf>); 10] = [
             ("?audio", ctx.and_then(|c| dir_of(&c.audio_file))),
+            ("?cache", Some(self.cache.clone())),
             ("?data", Some(self.data.clone())),
             ("?dictionary", Some(self.dictionary.clone())),
-            ("?local", Some(self.local.clone())),
+            // what ?cache was called before Aegisub 3.5.1; scripts still use it
+            ("?local", Some(self.cache.clone())),
             ("?script", ctx.and_then(|c| dir_of(&c.subtitle_file))),
+            ("?state", Some(self.state.clone())),
             ("?temp", Some(self.temp.clone())),
             ("?user", Some(self.user.clone())),
             ("?video", ctx.and_then(|c| dir_of(&c.video_file))),
@@ -484,6 +494,8 @@ pub struct MacroOutcome {
 
 struct Shared {
     env: Env,
+    /// The compiled files of earlier loads; none when the state's Lua does not say what it is.
+    chunks: Option<chunks::Cache>,
     ctx: Option<Context>,
     doc: Option<Document>,
     edit: EditState,
@@ -944,6 +956,44 @@ fn fs_table(lua: &Lua) -> mlua::Result<Table> {
         lua.create_function(|_, p: String| Ok(Path::new(&p).is_file()))?,
     )?;
     fs.set(
+        "chunk_get",
+        lua.create_function(
+            |lua, (path, source, moon): (String, mlua::LuaString, bool)| {
+                let s = shared(lua)?;
+                let entry =
+                    (s.chunks.as_ref()).and_then(|c| c.get(&path, &source.as_bytes(), moon));
+                match entry {
+                    Some(e) => (lua.create_string(&e.chunk)?, lua.create_string(&e.lines)?)
+                        .into_lua_multi(lua),
+                    None => Value::Nil.into_lua_multi(lua),
+                }
+            },
+        )?,
+    )?;
+    fs.set(
+        "chunk_put",
+        lua.create_function(
+            |lua,
+             (path, source, moon, chunk, lines): (
+                String,
+                mlua::LuaString,
+                bool,
+                mlua::LuaString,
+                mlua::LuaString,
+            )| {
+                let s = shared(lua)?;
+                if let Some(c) = &s.chunks {
+                    let entry = chunks::Entry {
+                        chunk: chunk.as_bytes().to_vec(),
+                        lines: lines.as_bytes().to_vec(),
+                    };
+                    c.put(&path, &source.as_bytes(), moon, &entry);
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+    fs.set(
         "decode_path",
         lua.create_function(|lua, p: String| {
             let s = shared(lua)?;
@@ -1282,8 +1332,25 @@ impl Script {
         // SAFETY: Aegisub scripts need the full LuaJIT library (ffi, debug, io, os).
         let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
         let e = |e: mlua::Error| e.to_string();
+        // LuaJIT's bytecode is good for the build that wrote it, which jit.version names
+        let vm = (lua.globals().get::<Table>("jit").ok()).and_then(|jit| {
+            let part = |k: &str| jit.get::<String>(k).ok();
+            Some(format!(
+                "{}/{}/{}",
+                part("version")?,
+                part("os")?,
+                part("arch")?
+            ))
+        });
         lua.set_app_data(Shared {
             env: env.clone(),
+            chunks: vm.map(|vm| {
+                chunks::Cache::new(
+                    env.paths.cache.join("auto4cache"),
+                    vm,
+                    env.paths.support_dir().join("moonscript.lua"),
+                )
+            }),
             ctx: None,
             doc: None,
             edit: EditState::default(),

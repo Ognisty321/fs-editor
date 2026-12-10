@@ -29,8 +29,8 @@ impl Session {
     pub fn tree_hidden(&self) -> Vec<usize> {
         let mut inside = false;
         let mut out = Vec::new();
-        for r in 0..self.rows.len() {
-            match self.row_tree(r) {
+        for (r, facts) in self.facts().iter().enumerate() {
+            match facts.tree {
                 Some(TREE_DESCRIPTION) => inside = true,
                 Some(TREE_CLOSED) if inside => out.push(r),
                 Some(TREE_OPENED | TREE_CLOSED) => {}
@@ -179,7 +179,7 @@ impl Session {
     }
 }
 
-fn tree_state(actor: &str) -> Option<&'static str> {
+pub(super) fn tree_state(actor: &str) -> Option<&'static str> {
     if !actor.starts_with('[') {
         return None; // nearly every line: no need to look further
     }

@@ -147,7 +147,8 @@ void MainWindow::updateStatus() {
         fields[3] = fs::fmtTime(info.duration_ms);
         fields[4] = QString::number(info.fps, 'f', 3) + (info.vfr ? " VFR" : "");
         fields[5] = QString("%1x%2").arg(info.width).arg(info.height);
-        if (info.width != fi.play_res_x || info.height != fi.play_res_y) resolutionStyle = "color: #d04040;";
+        // against the size the video is shown at, the one the script's resolution is matched to
+        if (v->displaySize() != QSize(fi.play_res_x, fi.play_res_y)) resolutionStyle = "color: #d04040;";
         const double sar = info.sar_den > 0 && info.sar_num > 0 ? double(info.sar_num) / info.sar_den : 1.0;
         fields[6] = QString::number(info.width * sar / info.height, 'f', 3);
         fields[8] = QFileInfo(v->path()).fileName();
@@ -163,7 +164,8 @@ void MainWindow::updateStatus() {
 
 void MainWindow::status(const QString &msg) {
     m_statusFields[0]->setText(msg);
-    QTimer::singleShot(8000, m_statusFields[0], [l = m_statusFields[0], msg] {
+    // ten seconds, as Aegisub's StatusTimeout and its aegisub.set_status_text
+    QTimer::singleShot(10000, m_statusFields[0], [l = m_statusFields[0], msg] {
         if (l->text() == msg) l->clear();
     });
 }

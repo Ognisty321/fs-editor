@@ -3,8 +3,8 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LineEnding {
-    #[default]
     CrLf,
+    #[default]
     Lf,
     Cr,
     /// Last line of a file without a trailing newline.
@@ -21,10 +21,18 @@ impl LineEnding {
         }
     }
 
-    /// Platform-neutral default for newly written files (matches Aegisub,
-    /// which always writes CRLF).
+    /// What a new file is written with: LF on every platform, as Aegisub 3.5.1 writes (it wrote
+    /// CRLF on Windows before). A file that was read keeps the ending it has.
     pub const fn default_for_new() -> Self {
-        LineEnding::CrLf
+        LineEnding::Lf
+    }
+
+    /// `text`, written with `\n`, in this ending.
+    pub fn apply(self, text: String) -> String {
+        match self {
+            LineEnding::Lf | LineEnding::None => text,
+            le => text.replace('\n', le.as_str()),
+        }
     }
 }
 
@@ -81,7 +89,7 @@ pub fn split_lines(s: &str) -> Vec<(&str, LineEnding)> {
     out
 }
 
-/// Most common line ending among the given lines (CRLF if none).
+/// Most common line ending among the given lines; a new file's where there is none to go by.
 pub fn dominant_ending<'a>(endings: impl IntoIterator<Item = &'a LineEnding>) -> LineEnding {
     let (mut crlf, mut lf, mut cr) = (0usize, 0usize, 0usize);
     for e in endings {
@@ -92,13 +100,20 @@ pub fn dominant_ending<'a>(endings: impl IntoIterator<Item = &'a LineEnding>) ->
             LineEnding::None => {}
         }
     }
-    if lf > crlf && lf >= cr {
+    if crlf + lf + cr == 0 {
+        LineEnding::default_for_new()
+    } else if lf > crlf && lf >= cr {
         LineEnding::Lf
     } else if cr > crlf && cr > lf {
         LineEnding::Cr
     } else {
         LineEnding::CrLf
     }
+}
+
+/// The line ending most of `text`'s lines have.
+pub fn ending_of(text: &str) -> LineEnding {
+    dominant_ending(split_lines(text).iter().map(|(_, e)| e))
 }
 
 #[cfg(test)]
@@ -123,5 +138,17 @@ mod tests {
             split_lines("\n\n"),
             vec![("", LineEnding::Lf), ("", LineEnding::Lf)]
         );
+    }
+
+    #[test]
+    fn a_file_keeps_its_ending_and_a_new_one_is_lf() {
+        assert_eq!(ending_of("a\r\nb\r\nc\n"), LineEnding::CrLf);
+        assert_eq!(ending_of("a\nb\nc\r\n"), LineEnding::Lf);
+        assert_eq!(ending_of("a\rb\rc"), LineEnding::Cr);
+        assert_eq!(ending_of("one line"), LineEnding::Lf);
+        assert_eq!(ending_of(""), LineEnding::Lf);
+        assert_eq!(LineEnding::default_for_new(), LineEnding::Lf);
+        assert_eq!(LineEnding::CrLf.apply("a\nb\n".into()), "a\r\nb\r\n");
+        assert_eq!(LineEnding::Lf.apply("a\nb\n".into()), "a\nb\n");
     }
 }

@@ -186,7 +186,12 @@ impl Document {
     /// An empty document with the standard three sections, like Aegisub's
     /// "New subtitles".
     pub fn new() -> Self {
-        let le = LineEnding::default_for_new();
+        Document::with_ending(LineEnding::default_for_new())
+    }
+
+    /// [`Document::new`] with lines that end as `le`: for the lines of a file in another format,
+    /// which keeps its line ending when it is saved or converted.
+    pub fn with_ending(le: LineEnding) -> Self {
         let mut doc = Document {
             bom: true,
             preamble: Vec::new(),

@@ -195,6 +195,10 @@ public:
     // Aegisub's dummy video dialog: ten hours at 1000 fps
     static constexpr qint64 kMaxDummyFrames = 36'000'000;
     fsb::VideoInfo info() const { return m_info; }
+    // Aegisub's GetDisplayResolution: the size the picture is shown at, which for anamorphic video is
+    // not the size it is stored at (the shorter side is the one stretched); what a script's resolution
+    // is compared with and set from
+    QSize displaySize() const;
     // the video's own pixel aspect; info()'s is the one shown, after a ratio set by hand
     std::pair<int, int> videoSar() const { return {m_videoSarNum, m_videoSarDen}; }
     std::vector<std::int64_t> timecodes() const; // int64_t = cxx i64 (qint64 is long long, int64_t is long on Linux)
@@ -233,6 +237,9 @@ public:
     void togglePlay();
     void playRange(qint64 from, qint64 to);
     bool playing() const { return m_playing; }
+    /// The frames shown since playback last began, and the frames its clock went through since:
+    /// how well the decoder keeps up (the smoke test writes them down).
+    std::pair<qint64, qint64> playTally() const { return {m_playShown, m_frame - m_playFrom}; }
     void stepFrames(int n);
 
     void subsChanged();
@@ -299,6 +306,7 @@ private:
     QString m_dummySpec;
     bool m_playing = false, m_zoomMode = false;
     qint64 m_playEnd = -1, m_playStartMs = 0;
+    qint64 m_playFrom = 0, m_playShown = 0, m_playLast = -1; // playTally: where it began, frames shown, the last one
     QElapsedTimer m_clock;
     QTimer *m_timer;
 

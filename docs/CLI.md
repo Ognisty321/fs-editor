@@ -89,6 +89,7 @@ Command options that need more detail:
   * a filter gets the default values from its configuration panel, and macro dialogs are accepted with their default button;
   * `--fps` or `--timecodes` give the script `aegisub.frame_from_ms` and `ms_from_frame`;
   * `--user DIR` points to the user directory with `automation/{autoload,include}` (default `%APPDATA%\fs-editor`, or `$XDG_CONFIG_HOME/fs-editor`, or `~/.config/fs-editor`), `--data DIR` to the directory with the bundled `automation/` tree (default: next to the executable, or the source tree in development builds);
+  * a script and the modules it loads are compiled once and kept as LuaJIT bytecode in `auto4cache` (as Aegisub 3.5.1 does), which makes later runs start faster, MoonScript ones above all; a changed file is compiled again. The folder is in `--user DIR` when one is given, else in `%LOCALAPPDATA%\fs-editor`, `$XDG_CACHE_HOME/fs-editor` or `~/.cache/fs-editor`, and can be deleted at any time;
   * `--trace-level 0..5` sets the threshold for `aegisub.debug.out` (default 3); script messages go to stderr;
   * a script cancelled with `aegisub.cancel()` changes nothing and exits with code 1;
   * scripts using DependencyControl behave as in Aegisub: missing modules from trusted DepCtrl feeds are installed into the `--user` directory (native libraries too, e.g. SubInspector), and feeds are cached in a temporary directory. A separate `--user` is a good idea for experiments.

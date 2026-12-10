@@ -617,9 +617,7 @@ void TabPanel::matchLayoutRes() {
     auto &ss = s();
     const auto fi = ss.file_info();
     if (const QString f = fs::q(fi.format); (f != "ASS" && f != "SSA") || m_video->path().isEmpty()) return;
-    const auto info = m_video->info();
-    const double par = info.sar_num > 0 && info.sar_den > 0 ? double(info.sar_num) / info.sar_den : 1.0;
-    const int vx = qRound(info.width * std::max(1.0, par)), vy = qRound(info.height * std::max(1.0, 1 / par));
+    const int vx = m_video->displaySize().width(), vy = m_video->displaySize().height();
     const int spx = fi.play_res_x, spy = fi.play_res_y;
     const int sx = fs::q(ss.info_value("LayoutResX")).toInt(), sy = fs::q(ss.info_value("LayoutResY")).toInt();
     if (vx <= 0 || vy <= 0 || (sx == vx && sy == vy)) return;
@@ -688,9 +686,7 @@ void TabPanel::matchResolution() {
     auto &ss = s();
     const auto fi = ss.file_info();
     if (const QString f = fs::q(fi.format); f != "ASS" && f != "SSA") return;
-    const auto info = m_video->info();
-    const double par = info.sar_num > 0 && info.sar_den > 0 ? double(info.sar_num) / info.sar_den : 1.0;
-    const int vx = qRound(info.width * std::max(1.0, par)), vy = qRound(info.height * std::max(1.0, 1 / par));
+    const int vx = m_video->displaySize().width(), vy = m_video->displaySize().height();
     if (vx <= 0 || vy <= 0 || (fi.play_res_x == vx && fi.play_res_y == vy)) return;
     const bool unset = fs::q(ss.info_value("PlayResX")).toInt() <= 0 && fs::q(ss.info_value("PlayResY")).toInt() <= 0;
     // watching a video in a new tab does not ask to save it; Aegisub's "resolution of the first video

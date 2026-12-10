@@ -1112,6 +1112,9 @@ pub mod ffi {
         fn set_audio_device(name: &str);
         /// Kainote's audio delay in ms, for audio opened after this.
         fn set_audio_delay(ms: i64);
+        /// Whether audio opened after this plays in stereo (a track of two channels or more is
+        /// then kept in as much memory again) or in mono.
+        fn set_audio_stereo(on: bool);
         /// How .avs and .vpy scripts are opened from now on: the VSScript library of the
         /// VapourSynth to use ("" found), and Aegisub's Avisynth options (memory limit in MB,
         /// 0 its own; versions before 2.6; forced audio sample rate, 0 none; the down-mixer,
@@ -1179,6 +1182,9 @@ pub mod ffi {
         /// Without a host, dialogs are answered with their defaults.
         fn set_host(self: &mut Automation, host: UniquePtr<AutomationHost>);
         fn set_cache_dir(self: &mut Automation, dir: &str);
+        /// Where `?cache` points (the user directory until set): what can be made again, the
+        /// scripts' compiled files (`auto4cache`) among it. For scripts loaded after this.
+        fn set_cache_token(self: &mut Automation, dir: &str);
         /// Aegisub's autoload and include folders (`|`-separated, `?user`…; empty: the standard
         /// ones), for scripts loaded after this.
         fn set_search_paths(self: &mut Automation, autoload: &str, include: &str);
@@ -1462,6 +1468,10 @@ fn set_audio_device(name: &str) {
 
 fn set_audio_delay(ms: i64) {
     media::set_audio_delay(ms);
+}
+
+fn set_audio_stereo(on: bool) {
+    media::set_audio_stereo(on);
 }
 
 fn set_script_options(

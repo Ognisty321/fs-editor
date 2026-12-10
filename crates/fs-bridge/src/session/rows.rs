@@ -126,16 +126,12 @@ impl Session {
     }
 
     pub fn row_spans(&self) -> Vec<RowSpan> {
-        let events = self.ed.doc.events();
-        self.rows
+        self.facts()
             .iter()
-            .map(|r| {
-                let ev = &events[r.main()].event;
-                RowSpan {
-                    start: ev.start.ms(),
-                    end: ev.end.ms(),
-                    comment: ev.is_comment(),
-                }
+            .map(|f| RowSpan {
+                start: f.start.ms(),
+                end: f.end.ms(),
+                comment: f.comment,
             })
             .collect()
     }
@@ -520,31 +516,25 @@ impl Session {
 
     /// Rows overlapping `row` in time (collision colouring).
     pub fn overlapping(&self, row: usize) -> Vec<usize> {
-        let Some(r) = self.tl_row(row) else {
+        let facts = self.facts();
+        let Some(me) = facts.get(row).copied().filter(|me| !me.comment) else {
             return Vec::new();
         };
-        let me = self.ed.doc.event(r.main()).unwrap();
-        if me.is_comment() {
-            return Vec::new();
-        }
-        let events = self.ed.doc.events();
-        (0..self.rows.len())
-            .filter(|&i| i != row)
-            .filter(|&i| {
-                let e = &events[self.rows[i].main()].event;
-                !e.is_comment() && e.start < me.end && me.start < e.end
-            })
+        facts
+            .iter()
+            .enumerate()
+            .filter(|&(i, e)| i != row && !e.comment && e.start < me.end && me.start < e.end)
+            .map(|(i, _)| i)
             .collect()
     }
 
     /// Rows visible at `ms` (grid tint, F2 select from video time).
     pub fn rows_at(&self, ms: i64) -> Vec<usize> {
-        let events = self.ed.doc.events();
-        (0..self.rows.len())
-            .filter(|&i| {
-                let e = &events[self.rows[i].main()].event;
-                !e.is_comment() && e.start.ms() <= ms && ms < e.end.ms()
-            })
+        self.facts()
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.comment && e.start.ms() <= ms && ms < e.end.ms())
+            .map(|(i, _)| i)
             .collect()
     }
 
@@ -777,6 +767,81 @@ fn diff_spans(a: &str, b: &str) -> (Vec<usize>, Vec<usize>) {
 mod tests {
     use super::*;
     use crate::session::fixtures::{ASS, session};
+
+    /// The lookups by time read a table of the rows made once per change: after every kind of
+    /// change they say what the lines say.
+    #[test]
+    fn lookups_by_time_follow_every_change() {
+        // what the lines themselves say, looked up the slow way
+        fn check(s: &Session) {
+            let line = |i: usize| {
+                let r = s.row(i);
+                (r.start, r.end, r.comment)
+            };
+            let n = s.row_count();
+            let spans = s.row_spans();
+            assert_eq!(spans.len(), n);
+            for (i, span) in spans.iter().enumerate() {
+                assert_eq!((span.start, span.end, span.comment), line(i), "row {i}");
+            }
+            for ms in [0, 1000, 1500, 2000, 3500, 5000, 5999, 6000, 7500] {
+                let at: Vec<usize> = (0..n)
+                    .filter(|&i| {
+                        let (start, end, comment) = line(i);
+                        !comment && start <= ms && ms < end
+                    })
+                    .collect();
+                assert_eq!(s.rows_at(ms), at, "at {ms} ms");
+            }
+            for row in 0..n + 1 {
+                let over: Vec<usize> = (0..n)
+                    .filter(|&i| {
+                        let (start, end, comment) = line(i);
+                        row < n && i != row && !comment && !line(row).2 && {
+                            let (my_start, my_end, _) = line(row);
+                            start < my_end && my_start < end
+                        }
+                    })
+                    .collect();
+                assert_eq!(s.overlapping(row), over, "over row {row}");
+            }
+        }
+        let mut s = session(ASS);
+        check(&s);
+        assert_eq!(s.rows_at(1500), [0]);
+        assert!(s.overlapping(0).is_empty());
+        s.set_rows_field(&[1], "start", "1500"); // two now starts inside one
+        check(&s);
+        assert_eq!(s.overlapping(0), [1]);
+        assert_eq!(s.rows_at(1700), [0, 1]);
+        s.set_rows_field(&[1], "comment", "1");
+        check(&s);
+        assert!(s.overlapping(0).is_empty());
+        assert_eq!(s.rows_at(1700), [0]);
+        s.undo();
+        check(&s);
+        assert_eq!(s.overlapping(0), [1]);
+        s.delete_rows(&[0]);
+        check(&s);
+        assert_eq!(s.rows_at(1700), [0]); // two is the first row now
+        s.undo();
+        s.undo();
+        check(&s);
+        assert!(s.overlapping(0).is_empty());
+        s.redo();
+        check(&s);
+        assert_eq!(s.overlapping(1), [0]);
+        s.sort_rows(6, false, &[]); // one, three, two
+        check(&s);
+        assert_eq!(s.overlapping(0), [2]);
+        let made = s.paste_rows(
+            1,
+            "Dialogue: 0,0:00:01.20,0:00:01.40,Default,,0,0,0,,pasted",
+        );
+        check(&s);
+        assert_eq!(made, [1]);
+        assert_eq!(s.rows_at(1300), [0, 1]);
+    }
 
     #[test]
     fn sorting_lines_in_order_adds_no_step() {

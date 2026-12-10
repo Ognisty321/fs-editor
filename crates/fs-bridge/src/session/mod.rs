@@ -2,6 +2,7 @@
 //! translation-mode row mapping. Grid rows are logical rows: in TL mode an
 //! original/translation event pair is one row, otherwise one event.
 
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use fs_core::ass::SectionKind;
 use fs_core::history::Editor;
 use fs_core::tlmode::{self, TlRow};
 use fs_core::vfr::Framerate;
-use fs_core::{Document, EventEntry, EventId};
+use fs_core::{Document, EventEntry, EventId, Time};
 use fs_formats::{Format, LoadOptions, SaveOptions, TextImport};
 
 use crate::ffi::{ColumnInfo, FileInfo};
@@ -51,6 +52,8 @@ pub struct Session {
     loaded: HashMap<EventId, u64>,
     saved: HashMap<EventId, u64>,
     rows: Vec<TlRow>,
+    /// [`Session::facts`] of `rows`, made when first asked for after a change.
+    facts: RefCell<RowFactsCache>,
     tl: bool,
     generation: u64,
     /// Cached [`Session::column_info`]; every change drops it except typing that
@@ -78,6 +81,27 @@ pub struct Session {
     shift_from: Option<(String, Vec<(usize, String)>)>,
 }
 
+/// What the lookups by time and the folding of trees read of a row's line, side by side for
+/// every row. The lines themselves lie each where it was allocated, so a pass that looks into
+/// every one of tens of thousands for its two times is as many cache misses, some milliseconds,
+/// and such passes are made for every frame played, line picked and key typed; over this table
+/// one takes tens of microseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RowFacts {
+    pub start: Time,
+    pub end: Time,
+    pub comment: bool,
+    /// The line's tree mark (`trees::tree_state` of its actor).
+    pub tree: Option<&'static str>,
+}
+
+/// The table and whether it is of the rows as they are now; its memory is kept across changes.
+#[derive(Debug, Default)]
+struct RowFactsCache {
+    current: bool,
+    facts: Vec<RowFacts>,
+}
+
 /// The undo step of a conversion.
 const CONVERT: &str = "Convert";
 
@@ -93,6 +117,7 @@ impl Default for Session {
             loaded: HashMap::new(),
             saved: HashMap::new(),
             rows: Vec::new(),
+            facts: RefCell::default(),
             tl: false,
             generation: 0,
             col_info: None,
@@ -163,8 +188,29 @@ impl Session {
     pub(crate) fn refresh(&mut self) {
         self.tl = tlmode::is_tl_mode(&self.ed.doc);
         self.rows = tlmode::rows(&self.ed.doc);
+        self.facts.get_mut().current = false;
         self.generation += 1;
         self.col_info = None;
+    }
+
+    /// The [`RowFacts`] of every row, in the rows' order.
+    pub(crate) fn facts(&self) -> Ref<'_, [RowFacts]> {
+        if !self.facts.borrow().current {
+            let mut cache = self.facts.borrow_mut();
+            let events = self.ed.doc.events();
+            cache.facts.clear();
+            cache.facts.extend(self.rows.iter().map(|r| {
+                let e = &events[r.main()].event;
+                RowFacts {
+                    start: e.start,
+                    end: e.end,
+                    comment: e.is_comment(),
+                    tree: trees::tree_state(&e.actor),
+                }
+            }));
+            cache.current = true;
+        }
+        Ref::map(self.facts.borrow(), |c| c.facts.as_slice())
     }
 
     fn edit<R>(&mut self, desc: &str, f: impl FnOnce(&mut Document) -> R) -> R {
@@ -720,8 +766,14 @@ mod tests {
         s.save(path).unwrap();
         assert_eq!(
             std::fs::read(&p).unwrap(),
-            b"{1}{1}25\r\n{25}{50}a\r\n{77}{90}b\r\n"
+            b"{1}{1}25\n{25}{50}a\n{77}{90}b\n"
         );
+        // and with the line ending it had
+        std::fs::write(&p, "{1}{1}25\r\n{25}{50}a\r\n").unwrap();
+        let mut s = Session::default();
+        s.open(path).unwrap();
+        s.save(path).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"{1}{1}25\r\n{25}{50}a\r\n");
         // none named: the video's
         std::fs::write(&p, "{25}{50}a\n").unwrap();
         let mut s = Session::default();

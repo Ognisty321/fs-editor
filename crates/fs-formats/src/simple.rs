@@ -82,23 +82,25 @@ fn is_srt_timing(l: &str) -> bool {
     })
 }
 
+/// The writers here end their lines with `\n`; a document's file gets the ending the document
+/// has (`save_bytes`).
 pub fn write_srt(subs: &[Sub]) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(subs.iter().map(|sub| sub.text.len() + 40).sum());
     for (n, sub) in subs.iter().enumerate() {
         let (runs, an) = ass_to_runs(&sub.text);
         let body = runs_to_html(&runs, an);
-        let _ = write!(s, "{}\r\n", n + 1);
+        let _ = writeln!(s, "{}", n + 1);
         sub.start.write_srt(&mut s);
         s.push_str(" --> ");
         sub.end.write_srt(&mut s);
-        s.push_str("\r\n");
+        s.push('\n');
         // a blank line would end the cue: drop empty lines inside the text
         for l in body.split('\n').filter(|l| !l.trim().is_empty()) {
             s.push_str(l);
-            s.push_str("\r\n");
+            s.push('\n');
         }
-        s.push_str("\r\n");
+        s.push('\n');
     }
     s
 }
@@ -261,7 +263,7 @@ pub fn write_mpl2(subs: &[Sub]) -> String {
     let mut s = String::new();
     for sub in subs {
         s.push_str(&format!(
-            "[{}][{}]{}\r\n",
+            "[{}][{}]{}\n",
             (sub.start.ms() + 50) / 100,
             (sub.end.ms() + 50) / 100,
             ass_to_slash_lines(&sub.text, "/")
@@ -470,13 +472,13 @@ pub fn write_microdvd(subs: &[Sub], fr: &Framerate, declare_fps: bool) -> String
     if declare_fps && !fr.is_vfr() {
         let fps = format!("{:.6}", fr.fps());
         let fps = fps.trim_end_matches('0').trim_end_matches('.');
-        s.push_str(&format!("{{1}}{{1}}{fps}\r\n"));
+        s.push_str(&format!("{{1}}{{1}}{fps}\n"));
     }
     for sub in subs {
         let sf = fr.frame_at_time(sub.start.ms(), TimeType::Start);
         let ef = fr.frame_at_time(sub.end.ms(), TimeType::End);
         let body = ass_to_slash_lines(&sub.text, "{y:i}");
-        s.push_str(&format!("{{{sf}}}{{{ef}}}{body}\r\n"));
+        s.push_str(&format!("{{{sf}}}{{{ef}}}{body}\n"));
     }
     s
 }
@@ -531,7 +533,7 @@ pub fn write_tmp(subs: &[Sub]) -> String {
     for (k, sub) in subs.iter().enumerate() {
         let t = sub.start.ms() / 1000;
         s.push_str(&format!(
-            "{}:{:02}:{:02}:{}\r\n",
+            "{}:{:02}:{:02}:{}\n",
             t / 3600,
             (t / 60) % 60,
             t % 60,
@@ -546,7 +548,7 @@ pub fn write_tmp(subs: &[Sub]) -> String {
         {
             let e = sub.end.ms() / 1000;
             s.push_str(&format!(
-                "{}:{:02}:{:02}:\r\n",
+                "{}:{:02}:{:02}:\n",
                 e / 3600,
                 (e / 60) % 60,
                 e % 60
@@ -617,7 +619,7 @@ mod tests {
         let out = write_srt(&subs);
         assert_eq!(
             out,
-            "1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hello</i>\r\nworld\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n{\\an8}Top\r\n\r\n"
+            "1\n00:00:01,000 --> 00:00:02,500\n<i>Hello</i>\nworld\n\n2\n00:00:03,000 --> 00:00:04,000\n{\\an8}Top\n\n"
         );
         assert_eq!(parse_srt(&out), subs);
     }
@@ -645,7 +647,7 @@ mod tests {
         assert_eq!(subs[0].end, Time(2500));
         assert_eq!(subs[0].text, r"{\i1}Kursywa\N{\i0}zwykły");
         assert_eq!(subs[1].end, Time(6000));
-        assert_eq!(write_mpl2(&subs[..1]), "[10][25]/Kursywa|zwykły\r\n");
+        assert_eq!(write_mpl2(&subs[..1]), "[10][25]/Kursywa|zwykły\n");
     }
 
     #[test]
@@ -662,14 +664,14 @@ mod tests {
         let fs = fr.frame_at_time(subs[0].start.ms(), TimeType::Start);
         assert_eq!(fs, 25);
         let out = write_microdvd(&subs[..1], &fr, true);
-        assert_eq!(out, "{1}{1}25\r\n{25}{50}{y:i}Hej|ty\r\n");
+        assert_eq!(out, "{1}{1}25\n{25}{50}{y:i}Hej|ty\n");
         let ntsc = Framerate::from_rational(24000, 1001, false).unwrap();
-        assert!(write_microdvd(&[], &ntsc, true).starts_with("{1}{1}23.976024\r\n"));
+        assert!(write_microdvd(&[], &ntsc, true).starts_with("{1}{1}23.976024\n"));
         // a variable rate has none to name
         let vfr = Framerate::from_timecodes(vec![0, 40, 80, 100]).unwrap();
         assert_eq!(
             write_microdvd(&subs[..1], &vfr, true),
-            "{30}{60}{y:i}Hej|ty\r\n"
+            "{30}{60}{y:i}Hej|ty\n"
         );
     }
 
@@ -705,9 +707,6 @@ mod tests {
         assert_eq!(subs[0].end, Time(3000));
         assert_eq!(subs[1].end, Time(8000));
         assert_eq!(subs[0].text, r"Pierwsza\Nlinia");
-        assert_eq!(
-            write_tmp(&subs),
-            "0:00:01:Pierwsza|linia\r\n0:00:03:Druga\r\n"
-        );
+        assert_eq!(write_tmp(&subs), "0:00:01:Pierwsza|linia\n0:00:03:Druga\n");
     }
 }

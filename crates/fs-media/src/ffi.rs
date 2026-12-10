@@ -159,6 +159,12 @@ pub(crate) mod bridge {
         fn audio_props(a: &AudioSource) -> AudioProps;
         fn audio_fill(a: Pin<&mut AudioSource>, start: i64, out: &mut [f32]) -> Result<()>;
         fn audio_fill_mono(a: Pin<&mut AudioSource>, start: i64, out: &mut [i16]) -> Result<()>;
+        fn audio_fill_mid_side(
+            a: Pin<&mut AudioSource>,
+            start: i64,
+            mid: &mut [i16],
+            side: &mut [i16],
+        ) -> Result<()>;
         fn audio_seeks(a: &AudioSource) -> bool;
         type AudioCancel;
         fn audio_canceller(a: &AudioSource) -> SharedPtr<AudioCancel>;

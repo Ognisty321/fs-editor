@@ -145,11 +145,16 @@ void RhiQuad::setColor(float out[4], const QColor &c) {
     out[3] = float(c.alphaF());
 }
 
+void replaceTexture(std::unique_ptr<QRhiTexture> &tex, QRhiTexture *with) {
+    if (QRhiTexture *old = tex.release()) old->deleteLater();
+    tex.reset(with);
+}
+
 bool uploadImage(QRhi *rhi, std::unique_ptr<QRhiTexture> &tex, const QImage &img,
                  QRhiResourceUpdateBatch *u) {
     bool recreated = false;
     if (!tex || tex->pixelSize() != img.size()) {
-        tex.reset(rhi->newTexture(QRhiTexture::RGBA8, img.size()));
+        replaceTexture(tex, rhi->newTexture(QRhiTexture::RGBA8, img.size()));
         tex->create();
         recreated = true;
     }
@@ -162,7 +167,7 @@ bool uploadPlane(QRhi *rhi, std::unique_ptr<QRhiTexture> &tex, const QByteArray 
     const auto format = bytes == 2 ? QRhiTexture::R16 : QRhiTexture::R8;
     bool recreated = false;
     if (!tex || tex->pixelSize() != size || tex->format() != format) {
-        tex.reset(rhi->newTexture(format, size));
+        replaceTexture(tex, rhi->newTexture(format, size));
         tex->create();
         recreated = true;
     }

@@ -135,6 +135,10 @@ void audio_fill_mono(AudioSource &a, int64_t start, rust::Slice<int16_t> out) {
     a.fill_mono(start, std::span<int16_t>(out.data(), out.size()));
 }
 
+void audio_fill_mid_side(AudioSource &a, int64_t start, rust::Slice<int16_t> mid, rust::Slice<int16_t> side) {
+    a.fill_mid_side(start, std::span<int16_t>(mid.data(), mid.size()), std::span<int16_t>(side.data(), side.size()));
+}
+
 bool audio_seeks(const AudioSource &a) { return a.seeks(); }
 
 std::shared_ptr<AudioCancel> audio_canceller(const AudioSource &a) { return a.canceller(); }

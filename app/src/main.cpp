@@ -46,7 +46,10 @@
 #include <functional>
 #include <numeric>
 #include <cstdio>
+#include <cwchar>
 #include <ranges>
+#include <string>
+#include <thread>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -74,17 +77,40 @@ static void recoverTabs() {
 }
 
 #ifdef _WIN32
-// Print a symbolised stack of the current thread to stderr; release builds
-// carry PDBs (RelWithDebInfo), so crash reports from users are readable.
-static void printStack() {
-    HANDLE proc = GetCurrentProcess();
-    SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
-    SymInitialize(proc, nullptr, TRUE);
-    void *frames[64];
-    const USHORT n = CaptureStackBackTrace(0, 64, frames, nullptr);
+// The module an address is in and its offset there ("d3d11.dll+0x1a5a"): what a frame is when the
+// module has no symbols, where the name found is only that of the nearest export.
+static std::string moduleOffset(const void *addr) {
+    HMODULE mod = nullptr;
+    wchar_t path[MAX_PATH] = L"";
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCWSTR>(addr), &mod) ||
+        !GetModuleFileNameW(mod, path, MAX_PATH))
+        return "?";
+    const wchar_t *name = std::wcsrchr(path, L'\\');
+    char out[MAX_PATH + 32];
+    std::snprintf(out, sizeof(out), "%ls+0x%llx", name ? name + 1 : path,
+                  static_cast<unsigned long long>(reinterpret_cast<const char *>(addr) - reinterpret_cast<const char *>(mod)));
+    return out;
+}
+
+// The symbols of this process, loaded once: release builds carry PDBs (RelWithDebInfo), so the
+// stacks below are readable.
+static HANDLE symbols() {
+    static const HANDLE proc = [] {
+        const HANDLE p = GetCurrentProcess();
+        SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+        SymInitialize(p, nullptr, TRUE);
+        return p;
+    }();
+    return proc;
+}
+
+// Those frames, innermost first, a line each: the module and offset, the function, the source line.
+static void printFrames(std::FILE *to, void *const *frames, int n) {
+    const HANDLE proc = symbols();
     alignas(SYMBOL_INFO) char buf[sizeof(SYMBOL_INFO) + 256];
     auto *sym = reinterpret_cast<SYMBOL_INFO *>(buf);
-    for (USHORT i = 0; i < n; ++i) {
+    for (int i = 0; i < n; ++i) {
         sym->SizeOfStruct = sizeof(SYMBOL_INFO);
         sym->MaxNameLen = 255;
         DWORD64 off = 0;
@@ -93,15 +119,54 @@ static void printStack() {
         const auto addr = DWORD64(frames[i]);
         const bool hasSym = SymFromAddr(proc, addr, &off, sym);
         const bool hasLine = SymGetLineFromAddr64(proc, addr, &loff, &line);
-        std::fprintf(stderr, "  #%u %s %s:%lu\n", i, hasSym ? sym->Name : "?", hasLine ? line.FileName : "",
-                     hasLine ? line.LineNumber : 0);
+        std::fprintf(to, "  #%d %s %s %s:%lu\n", i, moduleOffset(frames[i]).c_str(), hasSym ? sym->Name : "?",
+                     hasLine ? line.FileName : "", hasLine ? line.LineNumber : 0);
     }
-    std::fflush(stderr);
+    std::fflush(to);
 }
 
+// Print a symbolised stack of the current thread to stderr: what a crash report from a user says.
+static void printStack() {
+    void *frames[64];
+    printFrames(stderr, frames, CaptureStackBackTrace(0, 64, frames, nullptr));
+}
+
+#ifdef _M_X64
+// Where another thread is right now, innermost frame first: it is stopped for the walk, which
+// reads only its registers and the unwind tables and takes no lock the stopped thread could be
+// holding (the symbols are looked up after it runs again).
+static int stackOf(HANDLE thread, void **frames, int most) {
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+    if (SuspendThread(thread) == DWORD(-1)) return 0;
+    int n = 0;
+    if (GetThreadContext(thread, &c))
+        while (n < most && c.Rip) {
+            frames[n++] = reinterpret_cast<void *>(c.Rip);
+            DWORD64 base = 0;
+            if (const auto fn = RtlLookupFunctionEntry(c.Rip, &base, nullptr)) {
+                void *data = nullptr;
+                DWORD64 establisher = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &data, &establisher, nullptr);
+            } else { // a leaf: nothing of its own on the stack but where it returns to
+                c.Rip = *reinterpret_cast<const DWORD64 *>(c.Rsp);
+                c.Rsp += 8;
+            }
+        }
+    ResumeThread(thread);
+    return n;
+}
+#endif
+
 static LONG WINAPI crashHandler(EXCEPTION_POINTERS *ep) {
-    std::fprintf(stderr, "fsed crashed: exception 0x%08lx at %p\n", ep->ExceptionRecord->ExceptionCode,
-                 ep->ExceptionRecord->ExceptionAddress);
+    const EXCEPTION_RECORD &r = *ep->ExceptionRecord;
+    std::fprintf(stderr, "fsed crashed: exception 0x%08lx at %p (%s)\n", r.ExceptionCode, r.ExceptionAddress,
+                 moduleOffset(r.ExceptionAddress).c_str());
+    // an access violation: what it did to which address
+    if (r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r.NumberParameters >= 2)
+        std::fprintf(stderr, "  %s address %p\n",
+                     r.ExceptionInformation[0] == 0 ? "reading" : r.ExceptionInformation[0] == 1 ? "writing" : "executing",
+                     reinterpret_cast<void *>(r.ExceptionInformation[1]));
     printStack();
     recoverTabs();
     return EXCEPTION_CONTINUE_SEARCH;
@@ -479,7 +544,8 @@ int main(int argc, char **argv) {
     // second such button; a text no button has selects the list and tree items and the tabs with it; "~500"
     // waits half a second (for a search on a worker); "Edit@" presses Edit with the rest pressed half
     // a second later, in the modal dialog it opens. "+Bold" presses it with Shift (by its text or tooltip),
-    // "?Bold" writes the tooltip it shows to <shot>.txt.
+    // "?Bold" writes the tooltip it shows to <shot>.txt. FSED_SMOKE_CLICK_MS is when, in place of
+    // five sixths of the time to the shot: early, for a question a file asks as it opens.
     static std::function<void(QStringList)> clicks;
     clicks = [&w](QStringList texts) {
             while (!texts.isEmpty()) {
@@ -490,10 +556,10 @@ int main(int argc, char **argv) {
                     texts.clear();
                 }
                 if (text.startsWith('~')) {
-                    QEventLoop wait;
-                    QTimer::singleShot(text.mid(1).toInt(), &wait, &QEventLoop::quit);
-                    wait.exec();
-                    continue;
+                    // from a timer, not a loop of its own: a modal dialog that opened meanwhile would
+                    // keep such a loop from ending before the dialog closed
+                    QTimer::singleShot(text.mid(1).toInt(), &w, [rest = texts] { clicks(rest); });
+                    return;
                 }
                 const QChar how = text.startsWith('+') || text.startsWith('?') ? text[0] : QChar();
                 if (!how.isNull()) text.remove(0, 1);
@@ -537,8 +603,10 @@ int main(int argc, char **argv) {
             }
         };
     if (const QString texts = qEnvironmentVariable("FSED_SMOKE_CLICK"); !texts.isEmpty())
-        QTimer::singleShot(std::max(800, qEnvironmentVariableIntValue("FSED_SMOKE_MS") * 5 / 6), &w,
-                           [texts] { clicks(texts.split(';')); });
+        QTimer::singleShot(qEnvironmentVariableIsSet("FSED_SMOKE_CLICK_MS")
+                               ? qEnvironmentVariableIntValue("FSED_SMOKE_CLICK_MS")
+                               : std::max(800, qEnvironmentVariableIntValue("FSED_SMOKE_MS") * 5 / 6),
+                           &w, [texts] { clicks(texts.split(';')); });
     // FSED_SMOKE_BENCH=out.txt times, on the file loaded, what the window does over and over: a
     // change shown, a repaint of the grid, a line change, a key typed, an undo, a page scrolled.
     // Each run counts the events it queued (repaints, 0 ms timers) too.
@@ -624,22 +692,51 @@ int main(int argc, char **argv) {
     // FSED_SMOKE_STALLS=out.txt notes every time the window's thread stayed away from its event
     // loop for over 50 ms (a 10 ms timer that came late), and when since the start: what freezes
     // the window while a file opens. A dialog waiting for its answer runs the loop and is no stall.
-    // Its last line, written with the shot, is what the tab held then. FSED_SMOKE_STALL_MS is
-    // another limit than 50.
+    // Its last line, written with the shot, is what the tab held then, and after a playback how
+    // many of the frames gone through were shown. FSED_SMOKE_STALL_MS is another limit than 50.
+    // With FSED_SMOKE_STALL_STACK=1 (Windows on x64) each stall comes with where the thread was
+    // when it had been away for that long, and again after each further limit: its stack then,
+    // innermost frame first. A long stall sampled with a short limit is a profile of it.
     if (const QString out = qEnvironmentVariable("FSED_SMOKE_STALLS"); !out.isEmpty()) {
         auto *tick = new QTimer(&w);
         tick->setTimerType(Qt::PreciseTimer);
         const auto since = std::make_shared<QElapsedTimer>();
         since->start();
-        const auto last = std::make_shared<qint64>(0);
+        // when the loop last ran; read by the thread that watches for a stall too
+        const auto last = std::make_shared<std::atomic<qint64>>(0);
         const int limit = qEnvironmentVariableIsSet("FSED_SMOKE_STALL_MS") ? qEnvironmentVariableIntValue("FSED_SMOKE_STALL_MS") : 50;
         QObject::connect(tick, &QTimer::timeout, &w, [out, since, last, limit] {
-            const qint64 now = since->elapsed();
-            if (QFile f(out); now - *last > limit && f.open(QIODevice::WriteOnly | QIODevice::Append))
-                f.write(QString("at %1 ms: %2 ms" + QString(QChar(10))).arg(*last).arg(now - *last).toUtf8());
-            *last = now;
+            const qint64 now = since->elapsed(), before = last->load();
+            if (QFile f(out); now - before > limit && f.open(QIODevice::WriteOnly | QIODevice::Append))
+                f.write(QString("at %1 ms: %2 ms" + QString(QChar(10))).arg(before).arg(now - before).toUtf8());
+            last->store(now);
         });
         tick->start(10);
+#if defined(_WIN32) && defined(_M_X64)
+        if (qEnvironmentVariableIntValue("FSED_SMOKE_STALL_STACK") > 0) {
+            symbols(); // loaded before a thread is ever stopped: loading them takes locks
+            HANDLE gui = nullptr;
+            DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &gui, 0, FALSE, DUPLICATE_SAME_ACCESS);
+            std::thread([gui, out = out.toStdWString(), since, last, limit] {
+                qint64 stall = -1, sampled = 0; // the stall last sampled, and when
+                for (;;) {
+                    Sleep(1);
+                    const qint64 before = last->load(), now = since->elapsed();
+                    if (now - (before == stall ? sampled : before) <= limit) continue;
+                    stall = before;
+                    sampled = now;
+                    void *frames[40];
+                    const int n = stackOf(gui, frames, 40);
+                    if (std::FILE *f = nullptr; _wfopen_s(&f, out.c_str(), L"ab") == 0 && f) {
+                        std::fprintf(f, " %lld ms after %lld ms it was in\n", static_cast<long long>(now - before),
+                                     static_cast<long long>(before));
+                        printFrames(f, frames, n);
+                        std::fclose(f);
+                    }
+                }
+            }).detach();
+        }
+#endif
     }
     if (const QString out = qEnvironmentVariable("FSED_SMOKE"); !out.isEmpty())
         QTimer::singleShot(std::max(1000, qEnvironmentVariableIntValue("FSED_SMOKE_MS")), &w, [&w, out] {
@@ -650,6 +747,9 @@ int main(int argc, char **argv) {
                             .arg(w.current()->s().row_count())
                             .arg(w.current()->video()->wanted(), w.current()->video()->path().isEmpty() ? "opening" : "open")
                             .toUtf8());
+            if (const auto [shown, due] = w.current()->video()->playTally(); due > 0)
+                if (QFile f(qEnvironmentVariable("FSED_SMOKE_STALLS")); f.open(QIODevice::WriteOnly | QIODevice::Append))
+                    f.write(QString("played: %1 of %2 frames shown" + QString(QChar(10))).arg(shown).arg(due).toUtf8());
             // the audio open then, which a shot cannot tell (a track still loading looks like silence)
             if (auto *au = w.current()->audio(); !au->path().isEmpty()) {
                 QFile f(out + ".txt");

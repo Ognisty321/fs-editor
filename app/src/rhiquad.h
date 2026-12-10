@@ -75,6 +75,13 @@ private:
     void make(QSize size);
 };
 
+// Puts `with` in `tex`. The texture it held goes when the frame being recorded has been sent,
+// not at once (QRhiResource::deleteLater): an upload queued for it earlier in the frame, or a quad
+// still bound to it, would otherwise be left with a deleted texture, and the graphics API with
+// whatever is in its memory by then. The new one never has the old one's address either, so a
+// quad given it always binds again.
+void replaceTexture(std::unique_ptr<QRhiTexture> &tex, QRhiTexture *with);
+
 // Upload a QImage into `tex`, recreating it when the size changed.
 // Returns true if the texture object was recreated.
 bool uploadImage(QRhi *rhi, std::unique_ptr<QRhiTexture> &tex, const QImage &img,

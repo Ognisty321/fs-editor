@@ -181,6 +181,9 @@ fn runtime_environment_matches_aegisub() {
     )
     .unwrap();
     std::fs::write(dir.path().join("inc.lua"), "return 'included', ...\n").unwrap();
+    std::fs::write(dir.path().join("fails.lua"), "\nerror('no luck')\n").unwrap();
+    std::fs::write(dir.path().join("broken.lua"), "x = = 1\n").unwrap();
+    std::fs::write(dir.path().join("cancels.lua"), "aegisub.cancel()\n").unwrap();
     let s = f.script(
         dir.path(),
         "env.lua",
@@ -193,6 +196,17 @@ fn runtime_environment_matches_aegisub() {
           assert(dofile == nil and loadfile == nil)
           assert(require('helper').value == 42)                       -- .moon module via package.loaders
           assert(include('inc.lua') == 'included')
+          -- an include that fails says which one and how (Aegisub 3.5.1); one that cancels, cancels
+          -- (with the place of the code that called include, as every API error has)
+          local function inc(name) local r = include(name); return r end
+          local iok, ierr = pcall(inc, 'fails.lua')
+          assert(not iok and ierr:match('^%[string ".-"%]:%d+: Error running Lua include "fails%.lua":\n%[string ".-"%]:2: no luck$'), ierr)
+          iok, ierr = pcall(inc, 'broken.lua')
+          assert(not iok and ierr:match('^%[string ".-"%]:%d+: Error loading Lua include "broken%.lua":\n%[string ".-"%]:1: '), ierr)
+          iok, ierr = pcall(include, 'fails.lua')
+          assert(not iok and ierr:match('^Error running Lua include "fails%.lua":\n'), ierr)
+          iok, ierr = pcall(inc, 'cancels.lua')
+          assert(not iok and ierr == nil)
           assert(require('moonscript.version').version == '0.7.0')
           assert(require('lpeg').match(require('lpeg').P'a', 'a') == 2)
           local proxy = setmetatable({}, {__pairs = function() return function(_, k) if not k then return 1, 'x' end end, nil, nil end})
@@ -246,6 +260,92 @@ fn errors_carry_aegisub_stack_traces() {
     let syntax = dir.path().join("syntax.lua");
     std::fs::write(&syntax, "function (").unwrap();
     assert!(Script::load(&syntax, &f.env).error.is_some());
+}
+
+/// Aegisub 3.5.1's auto4cache: a file that loaded once loads from its compiled form while its
+/// text is the same, and an error in it names the same `.moon` lines as when it was compiled.
+#[test]
+fn compiled_scripts_are_kept_between_loads() {
+    let f = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("mod.moon"),
+        "-- a module\nclass Thing\n  new: (@n) =>\n  fail: =>\n    error 'moon kaboom'\n    nil\n{:Thing, answer: 42}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("plain.lua"), "return { answer = 7 }\n").unwrap();
+    let code = "export mod = require 'mod'\nexport plain = require 'plain'\n\
+                aegisub.register_macro 'Fail', '', ->\n  mod.Thing(1)\\fail!\n  nil\n";
+    let cache = f.env.paths.cache.join("auto4cache");
+    let entries = || -> Vec<(String, std::time::SystemTime)> {
+        let mut v: Vec<_> = std::fs::read_dir(&cache)
+            .map(|d| d.flatten().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    e.metadata().unwrap().modified().unwrap(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let d = doc("kara-templater-retime.ass");
+    let run = |s: &Script| {
+        assert_eq!(s.eval("return mod.answer + plain.answer").unwrap(), ["49"]);
+        let Err(RunError::Lua(msg)) = s.run_macro(0, &d, &[0], Some(0), &Context::default()) else {
+            panic!("expected a Lua error")
+        };
+        msg
+    };
+    assert!(entries().is_empty());
+    let first = run(&f.script(dir.path(), "main.moon", code));
+    assert!(first.ends_with("\nmoon kaboom"), "{first}");
+    assert!(first.contains("mod.moon\", line 5\n"), "{first}");
+    assert!(first.contains("main.moon\", line 4\n"), "{first}");
+    // the script, its two modules and the bundled moonscript.lua (with Windows' unicode patch)
+    let kept = entries();
+    let names: Vec<&str> = kept
+        .iter()
+        .map(|e| e.0.split('-').next().unwrap())
+        .collect();
+    for name in ["main", "mod", "plain", "moonscript"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    assert!(kept.iter().all(|e| e.0.ends_with(".luac")), "{kept:?}");
+
+    // the second load compiles nothing: no entry is written again, and all is as it was
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let again = run(&f.load(&dir.path().join("main.moon")));
+    assert_eq!(again, first);
+    assert_eq!(entries(), kept);
+
+    // a changed module is compiled anew and takes its entry's place; a broken one says so
+    std::fs::write(dir.path().join("plain.lua"), "return { answer = 8 }\n").unwrap();
+    let s = f.load(&dir.path().join("main.moon"));
+    assert_eq!(s.eval("return mod.answer + plain.answer").unwrap(), ["50"]);
+    let after = entries();
+    assert_eq!(after.len(), kept.len());
+    let changed: Vec<_> = (after.iter().zip(&kept))
+        .filter(|(a, b)| a.1 != b.1)
+        .map(|(a, _)| a.0.split('-').next().unwrap())
+        .collect();
+    assert_eq!(changed, ["plain"]);
+    std::fs::write(dir.path().join("mod.moon"), "class Thing\n  new: (@n =>\n").unwrap();
+    let broken = Script::load(&dir.path().join("main.moon"), &f.env);
+    assert!(broken.error.is_some_and(|e| e.contains("mod.moon")));
+
+    // an entry that is not what was written is passed over, not run
+    for e in std::fs::read_dir(&cache).unwrap().flatten() {
+        let mut bytes = std::fs::read(e.path()).unwrap();
+        *bytes.last_mut().unwrap() ^= 0xff;
+        std::fs::write(e.path(), bytes).unwrap();
+    }
+    std::fs::write(dir.path().join("mod.moon"), "{answer: 1}\n").unwrap();
+    let s = f.load(&dir.path().join("main.moon"));
+    assert_eq!(s.eval("return mod.answer + plain.answer").unwrap(), ["9"]);
 }
 
 #[test]
@@ -745,6 +845,18 @@ fn moonscript_autoload_and_paths() {
     assert_eq!(p.decode("?user/a/b", None), format!("{user}{sep}a{sep}b"));
     assert_eq!(p.decode("?script/x", None), format!("?script{sep}x"));
     assert_eq!(p.decode("plain/path", None), format!("plain{sep}path"));
+    // Aegisub 3.5.1's ?cache, which older scripts call ?local, and ?state; both the user
+    // directory until the host gives them places of their own
+    assert_eq!(p.decode("?cache", None), user);
+    assert_eq!(p.decode("?local/a", None), format!("{user}{sep}a"));
+    assert_eq!(p.decode("?state/log", None), format!("{user}{sep}log"));
+    let mut own = p.clone();
+    own.cache = PathBuf::from("/c");
+    own.state = PathBuf::from("/s");
+    assert_eq!(own.decode("?cache/x", None), format!("{sep}c{sep}x"));
+    assert_eq!(own.decode("?localx", None), format!("{sep}c{sep}x"));
+    assert_eq!(own.decode("?state/x", None), format!("{sep}s{sep}x"));
+    assert_eq!(own.decode("?user", None), user);
 }
 
 fn copy_tree(src: &Path, dst: &Path) {
@@ -1191,7 +1303,7 @@ fn api_corners_match_aegisub() {
         r##"
         aegisub.register_macro('A', '', function(subs, sel)
           local v = aegisub.version
-          assert(v.string == '3.5.0' and v.major == 3 and v.minor == 5 and v.patch == 0)
+          assert(v.string == '3.5.1' and v.major == 3 and v.minor == 5 and v.patch == 1)
 
           local ok, err = pcall(function() return subs[100000] end)
           assert(not ok and err:match('^%[string ".-"%]:%d+: Requested out%-of%-range line from subtitle file: 100000$'), err)

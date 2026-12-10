@@ -259,7 +259,9 @@ MainWindow::MainWindow() {
     m_host->onStop = [this] { (*m_automation)->stop_script(); };
     m_host->onLog = [this](const QString &text) { log(text); };
     (*m_automation)->set_host(std::unique_ptr<fsb::AutomationHost>(m_host));
-    (*m_automation)->set_cache_dir(fs::Utf8(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/bsindex"));
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    (*m_automation)->set_cache_dir(fs::Utf8(cache + "/bsindex"));
+    (*m_automation)->set_cache_token(fs::Utf8(cache)); // ?cache; the compiled scripts go to its auto4cache
     (*m_automation)->set_trace_level(QSettings().value("automation/traceLevel", 3).toInt());
     (*m_automation)->set_search_paths(fs::Utf8(QSettings().value("automation/autoloadPath").toString()),
                                       fs::Utf8(QSettings().value("automation/includePath").toString()));

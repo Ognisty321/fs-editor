@@ -288,6 +288,8 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
         {"audio/wheelZooms", QT_TR_NOOP("Mouse wheel zooms the audio (Shift scrolls)"), false, audio},
         {"audio/autoFocus", QT_TR_NOOP("Focus the audio when the mouse is over it"), true, audio},
         {"audio/playOnStep", QT_TR_NOOP("Play audio when stepping in video"), false, audio},
+        // Aegisub 3.5.1 plays every channel; off, a track is kept in mono, in half the memory
+        {"audio/stereo", QT_TR_NOOP("Play audio in stereo (for audio opened after)"), true, audio},
         {"audio/drawKeyframes", QT_TR_NOOP("Show keyframes in the audio"), true, audio},
         {"audio/drawCursorTime", QT_TR_NOOP("Show the time under the mouse in the audio"), true, audio},
         {"audio/drawVideoPosition", QT_TR_NOOP("Show the video position in the audio"), true, audio},

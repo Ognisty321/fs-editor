@@ -232,6 +232,12 @@ public:
     /// Straight from the decoder's frames, each decoded once, so reading a track front to back in
     /// pieces costs no more than decoding it.
     void fill_mono(int64_t start, std::span<int16_t> out);
+    /// The same frames with their stereo picture: `mid` as fill_mono gives them and in `side`, as
+    /// long, the channels on the left less the ones on the right, over the number of channels
+    /// (left is their sum, right their difference). Which side a channel is on is its place in
+    /// the layout the file gives, or in the default layout of as many channels when it gives
+    /// none, as a script does.
+    void fill_mid_side(int64_t start, std::span<int16_t> mid, std::span<int16_t> side);
     /// False once BestSource gave up on seeking in this track (AC-3, DTS-HD MA: what it decodes
     /// after a seek is not what the index has): every read away from the last one then decodes
     /// from the start of the file.
@@ -241,6 +247,8 @@ public:
     std::shared_ptr<std::atomic_bool> canceller() const { return cancel_; }
 
 private:
+    void fill16(int64_t start, int16_t *mid, int16_t *side, int64_t count);
+
     std::unique_ptr<BestAudioSource> bs_;
     std::unique_ptr<script::Clip> script_; // an .avs or .vpy file: in place of bs_
     std::vector<float> script_buf_;
@@ -251,6 +259,9 @@ private:
     std::unique_ptr<BestAudioFrame> held_; // the frame fill_mono read last: the next read starts in it
     int64_t held_n_ = -1;
     std::vector<uint8_t> buf_;
+    std::vector<float> pan_; // the side of each channel (1 left, -1 right, 0 both) in the layout below
+    int pan_order_ = -1;     // that layout's AVChannelOrder and, of a native one, its mask
+    uint64_t pan_mask_ = 0;
 };
 
 /// libass renderer for one script.
