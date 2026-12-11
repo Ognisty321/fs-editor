@@ -37,7 +37,7 @@ cargo run --release -p fs-cli -- <command> [options]
 | Command | Description |
 |---|---|
 | `info FILE` | Format, encoding, declared FPS, version, PlayRes, title, linked video/audio/keyframes files, sections, translation-mode progress, number of styles, dialogue lines and comments, duration, characters, max CPS, overlaps, missing styles, parser warnings. `--cps N` sets the CPS limit used for the statistics (default 15). |
-| `check FILE…` | Parser warnings, missing styles, end before start, CPS above `--cps` (default 15), and overlaps between lines with the same style and layer. Exit code 1 if errors were found. With `--strict`, CPS and overlaps count as errors too. |
+| `check FILE…` | Parser warnings, missing styles, end before start, CPS above `--cps` (default 15), and overlaps between lines with the same style and layer, one message for each line that later lines overlap (`#3 and #4 overlap`, or `#3 overlaps #4 and 25 more lines`). Exit code 1 if errors were found. With `--strict`, CPS and overlaps count as errors too. |
 | `roundtrip FILE…` | Checks that loading and saving gives identical bytes. Only ASS and SSA are checked; other formats are skipped as lossy by design. Exit code 1 on any difference. |
 | `lines FILE` | Table of lines, as in the grid. Takes the same filters as `filter`; `--strip` removes override tags from the displayed text. |
 | `styles FILE` | List of styles. |

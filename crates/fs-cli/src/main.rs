@@ -652,17 +652,27 @@ fn run(cli: Cli) -> Result<ExitCode> {
                         }
                     }
                 }
-                for (a, b) in ops::overlapping_pairs(d) {
-                    let ea = d.event(a).unwrap();
-                    let eb = d.event(b).unwrap();
-                    // typesetting often overlaps on purpose: only same-style lines
-                    if ea.style == eb.style && ea.layer == eb.layer {
-                        let m = format!("#{} and #{} overlap", a + 1, b + 1);
-                        if strict {
-                            errors.push(m)
-                        } else {
-                            warnings.push(m)
-                        }
+                // typesetting often overlaps on purpose: only lines of one style and layer.
+                // One message a line, not one a pair: a sign of thousands of lines has millions
+                for (row, first, count) in ops::collisions(d) {
+                    let m = if count == 1 {
+                        format!(
+                            "#{} and #{} overlap",
+                            row.min(first) + 1,
+                            row.max(first) + 1
+                        )
+                    } else {
+                        format!(
+                            "#{} overlaps #{} and {} more lines",
+                            row + 1,
+                            first + 1,
+                            count - 1
+                        )
+                    };
+                    if strict {
+                        errors.push(m)
+                    } else {
+                        warnings.push(m)
                     }
                 }
                 println!(

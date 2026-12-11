@@ -459,12 +459,7 @@ impl Filter {
     /// Row indices that pass the filter.
     pub fn apply(&self, doc: &Document) -> Vec<usize> {
         let overlap: Vec<bool> = if self.only_overlapping {
-            let mut v = vec![false; doc.event_count()];
-            for (a, b) in overlapping_pairs(doc) {
-                v[a] = true;
-                v[b] = true;
-            }
-            v
+            overlapping_rows(doc)
         } else {
             Vec::new()
         };
@@ -763,6 +758,88 @@ pub fn overlapping_pairs(doc: &Document) -> Vec<(usize, usize)> {
             if eb.end > ea.start && ea.end > ea.start && eb.end > eb.start {
                 out.push((a.min(b), a.max(b)));
             }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The style and layer of a line when overlaps count only within them, one group otherwise.
+fn overlap_group(e: &Event, by_style_and_layer: bool) -> (&str, i32) {
+    if by_style_and_layer {
+        (e.style.as_str(), e.layer)
+    } else {
+        ("", 0)
+    }
+}
+
+/// The dialogue rows that can overlap (not comments, ending after their start), grouped and by
+/// start time within a group; equal starts stay in row order.
+fn overlap_order(doc: &Document, by_style_and_layer: bool) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..doc.event_count())
+        .filter(|&i| {
+            let e = doc.event(i).unwrap();
+            !e.is_comment() && e.end > e.start
+        })
+        .collect();
+    idx.sort_by(|&a, &b| {
+        let (ea, eb) = (doc.event(a).unwrap(), doc.event(b).unwrap());
+        overlap_group(ea, by_style_and_layer)
+            .cmp(&overlap_group(eb, by_style_and_layer))
+            .then(ea.start.cmp(&eb.start))
+    });
+    idx
+}
+
+/// Marks the rows `overlapping_pairs` would pair up, without listing the pairs: a sign typeset
+/// with thousands of lines at once has millions of them, and a row needs only one. By start
+/// time, a row overlaps an earlier one when it starts before the latest end so far, and a later
+/// one when the next row starts before it ends.
+fn overlap_marks(doc: &Document, by_style_and_layer: bool) -> Vec<bool> {
+    let idx = overlap_order(doc, by_style_and_layer);
+    let mut out = vec![false; doc.event_count()];
+    let mut before: Option<((&str, i32), Time)> = None; // the group so far and its latest end
+    for (n, &row) in idx.iter().enumerate() {
+        let e = doc.event(row).unwrap();
+        let group = overlap_group(e, by_style_and_layer);
+        let latest = before.filter(|(g, _)| *g == group).map(|(_, end)| end);
+        let next = idx.get(n + 1).map(|&i| doc.event(i).unwrap());
+        out[row] = latest.is_some_and(|end| e.start < end)
+            || next
+                .is_some_and(|o| overlap_group(o, by_style_and_layer) == group && o.start < e.end);
+        before = Some((group, latest.map_or(e.end, |end| end.max(e.end))));
+    }
+    out
+}
+
+/// Whether each row is a dialogue line that overlaps another in time, on any layer and in any
+/// style: the rows of [`overlapping_pairs`], in time linear in the number of lines once sorted.
+pub fn overlapping_rows(doc: &Document) -> Vec<bool> {
+    overlap_marks(doc, false)
+}
+
+/// Whether each row is a dialogue line that overlaps another of its own style and layer:
+/// typesetting overlaps other lines on purpose, a style's own lines should not.
+pub fn colliding_rows(doc: &Document) -> Vec<bool> {
+    overlap_marks(doc, true)
+}
+
+/// One entry for each row that lines of its style and layer overlap from further on in time (or
+/// from the same start, further down): the row, the first of those lines, and how many there
+/// are. The counts add up to the number of colliding pairs; the list is by row.
+pub fn collisions(doc: &Document) -> Vec<(usize, usize, usize)> {
+    let idx = overlap_order(doc, true);
+    let mut out = Vec::new();
+    for (n, &row) in idx.iter().enumerate() {
+        let e = doc.event(row).unwrap();
+        let group = overlap_group(e, true);
+        // the lines after it are by group, then by start: those that overlap it come first
+        let count = idx[n + 1..].partition_point(|&i| {
+            let o = doc.event(i).unwrap();
+            overlap_group(o, true) == group && o.start < e.end
+        });
+        if count > 0 {
+            out.push((row, idx[n + 1], count));
         }
     }
     out.sort_unstable();
@@ -1760,15 +1837,7 @@ pub fn stats(doc: &Document, cps_limit: f64) -> Stats {
         s.characters += tags::char_count(&ev.text, false, false);
         used.insert(ev.style.clone());
     }
-    let mut colliding = std::collections::BTreeSet::new();
-    for (a, b) in overlapping_pairs(doc) {
-        let (ea, eb) = (doc.event(a).unwrap(), doc.event(b).unwrap());
-        if ea.style == eb.style && ea.layer == eb.layer {
-            colliding.insert(a);
-            colliding.insert(b);
-        }
-    }
-    s.overlaps = colliding.len();
+    s.overlaps = colliding_rows(doc).iter().filter(|&&c| c).count();
     s.missing_styles = used
         .iter()
         .filter(|n| doc.style(n).is_none())
@@ -2237,6 +2306,66 @@ mod tests {
         ]);
         post_process(&mut d, &Rows::All, &pp);
         assert_eq!(times(&d), [(900, 2100), (2100, 3350)]);
+    }
+
+    /// The overlap marks and the collision list against the plain list of pairs, on lines that
+    /// share starts, have no duration, are comments, and differ in style and layer.
+    #[test]
+    fn overlap_marks_and_collisions_match_the_pairs() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        for round in 0..40 {
+            let mut d = Document::new();
+            d.remove_event(0);
+            for _ in 0..(5 + round * 3) {
+                let start = next(40) as i64 * 100;
+                let mut e = Event::dialogue(
+                    Time(start),
+                    Time(start + next(8) as i64 * 100 - 100),
+                    ["Default", "Sign", "Alt"][next(3) as usize],
+                    "x",
+                );
+                e.layer = next(2) as i32;
+                if next(9) == 0 {
+                    e.kind = EventKind::Comment;
+                }
+                d.push_event(e);
+            }
+            let pairs = overlapping_pairs(&d);
+            let same = |&(a, b): &(usize, usize)| {
+                let (ea, eb) = (d.event(a).unwrap(), d.event(b).unwrap());
+                ea.style == eb.style && ea.layer == eb.layer
+            };
+            let marks = |pairs: &[(usize, usize)]| {
+                let mut v = vec![false; d.event_count()];
+                for &(a, b) in pairs {
+                    v[a] = true;
+                    v[b] = true;
+                }
+                v
+            };
+            let colliding: Vec<(usize, usize)> = pairs.iter().copied().filter(same).collect();
+            assert_eq!(overlapping_rows(&d), marks(&pairs), "round {round}");
+            assert_eq!(colliding_rows(&d), marks(&colliding), "round {round}");
+            let list = collisions(&d);
+            assert_eq!(
+                list.iter().map(|c| c.2).sum::<usize>(),
+                colliding.len(),
+                "round {round}"
+            );
+            for &(row, first, _) in &list {
+                assert!(
+                    colliding.contains(&(row.min(first), row.max(first))),
+                    "round {round}: {row} and {first}"
+                );
+            }
+            assert!(list.windows(2).all(|w| w[0].0 < w[1].0), "round {round}");
+        }
     }
 
     #[test]
