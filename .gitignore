@@ -11,3 +11,8 @@ CMakeUserPresets.json
 # local, non-redistributable test corpus
 /tests/corpus-local/
 /.cargo/config.toml
+# local only: instructions and settings for a coding assistant, logs a tool leaves in the root
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
+/*.log
