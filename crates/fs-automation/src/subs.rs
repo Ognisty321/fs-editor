@@ -47,8 +47,9 @@ fn hidden_info(key: &str) -> bool {
     HIDDEN_INFO.contains(&key) || key.starts_with("Automation Settings ")
 }
 
-/// A dialogue line as a script sees it: the text without the extradata
-/// prefix, and the extradata ids it carries.
+/// A dialogue line as a script sees it, and the extradata ids it carries: those of the
+/// file's that the file has entries for, or the ones the script's `extra` table stands for.
+/// The event's own ids ([`Event::extradata`]) are empty here.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LuaEvent {
     pub event: Event,
@@ -302,27 +303,13 @@ impl Extra {
     }
 }
 
-/// Split `{=1=2}text` into extradata ids and the text.
-fn split_extra_ids(text: &str) -> (Vec<u32>, &str) {
-    if let Some(rest) = text.strip_prefix("{=")
-        && let Some(end) = rest.find('}')
-    {
-        let ids: Option<Vec<u32>> = rest[..end].split('=').map(|s| s.parse().ok()).collect();
-        if let Some(ids) = ids {
-            return (ids, &rest[end + 1..]);
-        }
-    }
-    (Vec::new(), text)
-}
-
 /// A file's line as a script would give it back: only the extradata the file has.
 fn lua_event(e: &Event, extra: &Extra) -> LuaEvent {
-    let (mut ids, text) = split_extra_ids(&e.text);
+    let mut event = e.clone();
+    let mut ids = std::mem::take(&mut event.extradata);
     ids.retain(|i| extra.by_id.contains_key(i));
     ids.sort_unstable();
     ids.dedup();
-    let mut event = e.clone();
-    event.text = text.to_string();
     // the times a script reads are whole centiseconds ([`event_table`])
     (event.start, event.end) = (e.start.round_cs(), e.end.round_cs());
     LuaEvent { event, extra: ids }
@@ -513,16 +500,7 @@ impl State {
                 continue;
             }
             let mut ev = le_ev.event.clone();
-            if !le_ev.extra.is_empty() {
-                let mut text = String::with_capacity(ev.text.len() + 8);
-                text.push('{');
-                for id in &le_ev.extra {
-                    let _ = write!(text, "={id}");
-                }
-                text.push('}');
-                text.push_str(&ev.text);
-                ev.text = text;
-            }
+            ev.extradata.clone_from(&le_ev.extra);
             events.push(match base {
                 Some(b) => Arc::new(EventEntry {
                     id: b.id,
@@ -850,8 +828,7 @@ fn line_table(lua: &Lua, st: &State, l: &Line) -> mlua::Result<Table> {
             Some(e) => event_table(lua, &e.event, &e.event.text, &e.extra, &st.extra),
             None => {
                 let ev = &base.as_ref().unwrap().event;
-                let (ids, text) = split_extra_ids(&ev.text);
-                event_table(lua, ev, text, &ids, &st.extra)
+                event_table(lua, ev, &ev.text, &ev.extradata, &st.extra)
             }
         },
     }
@@ -899,6 +876,7 @@ pub(crate) fn table_style(t: &Table, base: Option<&Style>) -> Res<Style> {
 fn table_event(t: &Table, base: Option<&Event>, x: &mut ExtraId) -> Res<LuaEvent> {
     let c = "dialogue";
     let mut e = base.cloned().unwrap_or_default();
+    e.extradata.clear(); // the table's `extra` says which the line has
     e.kind = match (get_bool(t, "comment", c)?, e.kind) {
         (true, _) => EventKind::Comment,
         (false, EventKind::Comment) => EventKind::Dialogue,
@@ -1456,8 +1434,6 @@ mod tests {
         assert!(hidden_info("Video File") && hidden_info("Automation Settings x"));
         assert!(!hidden_info("video file") && !hidden_info("Title"));
         assert_eq!(inline_decode(&inline_encode("a,b:c|#\n")), "a,b:c|#\n");
-        assert_eq!(split_extra_ids("{=3=10}x"), (vec![3, 10], "x"));
-        assert_eq!(split_extra_ids("{\\b1}x").0, Vec::<u32>::new());
     }
 
     #[test]

@@ -629,8 +629,38 @@ pub struct Event {
     pub margin_b: i32,
     pub effect: String,
     pub text: String,
+    /// The ids of the `[Aegisub Extradata]` entries the line refers to. A file has them as
+    /// `{=1=2}` before the text; here they are apart from it, as in Aegisub
+    /// (`AssDialogue::ExtradataIds`), so nothing that shows or edits the text meets them, and a
+    /// tag put into the line's first override block cannot end up among them.
+    pub extradata: Vec<u32>,
     /// Values of `Unknown` format fields, by field name.
     pub extra: Vec<(String, String)>,
+}
+
+/// `{=1=2}text` as what is between its braces (`=1=2` without the first `=`) and the text
+/// after them: Aegisub's `^\{(=\d+)+\}`. `None` when the text does not begin with ids, or
+/// one of them is no `u32`.
+fn extradata_prefix(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix("{=")?;
+    let end = rest.find('}')?;
+    let ids = &rest[..end];
+    ids.split('=')
+        .all(|id| {
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u32>().is_ok()
+        })
+        .then_some((ids, &rest[end + 1..]))
+}
+
+/// The Text field of a file's line as its extradata ids and its text ([`Event::extradata`]).
+pub fn split_extradata(text: &str) -> (Vec<u32>, &str) {
+    match extradata_prefix(text) {
+        Some((ids, rest)) => (
+            ids.split('=').filter_map(|id| id.parse().ok()).collect(),
+            rest,
+        ),
+        None => (Vec::new(), text),
+    }
 }
 
 impl Event {
@@ -669,7 +699,11 @@ impl Event {
             EventField::MarginB => self.margin_b = parse_i32(v),
             // Only spaces/tabs are trimmed: Kainote stores a form feed in Effect.
             EventField::Effect => self.effect = trim_sp(v).to_string(),
-            EventField::Text => self.text = v.to_string(),
+            EventField::Text => {
+                let (ids, text) = split_extradata(v);
+                self.extradata = ids;
+                self.text = text.to_string();
+            }
             EventField::Unknown(name) => {
                 if let Some(e) = self.extra.iter_mut().find(|(n, _)| n == name) {
                     e.1 = v.to_string();
@@ -695,7 +729,15 @@ impl Event {
             EventField::MarginV | EventField::MarginT => self.margin_v == parse_i32(v),
             EventField::MarginB => self.margin_b == parse_i32(v),
             EventField::Effect => self.effect == trim_sp(v),
-            EventField::Text => self.text == v,
+            // what `get_field` writes: the ids, when the line has any, then the text
+            EventField::Text => match extradata_prefix(v) {
+                Some((ids, text)) if !self.extradata.is_empty() => {
+                    self.text == text
+                        && (ids.split('=').map(|id| id.parse().ok()))
+                            .eq(self.extradata.iter().map(|&id| Some(id)))
+                }
+                _ => self.extradata.is_empty() && self.text == v,
+            },
             EventField::Unknown(name) => {
                 let cur = self.extra.iter().find(|(n, _)| n == name);
                 cur.map_or("", |(_, x)| x.as_str()) == v
@@ -717,7 +759,19 @@ impl Event {
             EventField::MarginV | EventField::MarginT => self.margin_v.to_string(),
             EventField::MarginB => self.margin_b.to_string(),
             EventField::Effect => self.effect.replace(',', ";"),
-            EventField::Text => self.text.replace(['\r', '\n'], ""),
+            EventField::Text => {
+                let mut text = String::with_capacity(self.text.len() + 8 * self.extradata.len());
+                if !self.extradata.is_empty() {
+                    text.push('{');
+                    for id in &self.extradata {
+                        text.push('=');
+                        text.push_str(&id.to_string());
+                    }
+                    text.push('}');
+                }
+                text.extend(self.text.chars().filter(|c| !matches!(c, '\r' | '\n')));
+                text
+            }
             EventField::Unknown(name) => self
                 .extra
                 .iter()
@@ -811,6 +865,54 @@ mod tests {
         assert_eq!(f, vec!["0", "1", "", ""]);
         assert_eq!(split_key("Dialogue: 0,1"), Some(("Dialogue", 10)));
         assert_eq!(split_key("Title:x"), Some(("Title", 6)));
+    }
+
+    /// A line's extradata ids are read off its text and written back before it.
+    #[test]
+    fn extradata_ids_are_apart_from_the_text() {
+        assert_eq!(split_extradata("{=3=10}x"), (vec![3, 10], "x"));
+        assert_eq!(split_extradata("{=007}{\\b1}x"), (vec![7], "{\\b1}x"));
+        // what Aegisub's ^\{(=\d+)+\} does not match stays text
+        for text in [
+            "{\\b1}x",
+            "{=}x",
+            "{=1=}x",
+            "{=+1}x",
+            "{=1\\b1}x",
+            "{=1",
+            " {=1}x",
+            "{=99999999999}x",
+        ] {
+            assert_eq!(split_extradata(text), (Vec::new(), text), "{text}");
+        }
+        let mut ev = Event::default();
+        ev.set_field(&EventField::Text, "{=007=12}{\\an8}Hi");
+        assert_eq!(
+            (ev.extradata.as_slice(), ev.text.as_str()),
+            (&[7, 12][..], "{\\an8}Hi")
+        );
+        assert_eq!(ev.get_field(&EventField::Text), "{=7=12}{\\an8}Hi");
+        // the file's own spelling counts as unchanged; other ids, another text or no ids do not
+        for (written, same) in [
+            ("{=007=12}{\\an8}Hi", true),
+            ("{=7=12}{\\an8}Hi", true),
+            ("{=7}{\\an8}Hi", false),
+            ("{=7=12=13}{\\an8}Hi", false),
+            ("{=7=12}{\\an8}Ho", false),
+            ("{\\an8}Hi", false),
+        ] {
+            assert_eq!(
+                ev.field_matches(&EventField::Text, written),
+                same,
+                "{written}"
+            );
+        }
+        // ids typed into a text are text until the file is read again, as in Aegisub
+        let typed = Event::dialogue(Time(0), Time(1), "Default", "{=5}x");
+        assert!(typed.extradata.is_empty());
+        assert_eq!(typed.get_field(&EventField::Text), "{=5}x");
+        assert!(typed.field_matches(&EventField::Text, "{=5}x"));
+        assert!(!typed.field_matches(&EventField::Text, "x"));
     }
 
     #[test]

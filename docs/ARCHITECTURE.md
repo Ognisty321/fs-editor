@@ -145,7 +145,7 @@ Each entry (`StyleEntry`, `EventEntry`, `InfoEntry`) stores:
 
 Changing a field clears `raw`, and the writer then serializes the entry canonically, following the section's `Format:` and the dominant line ending. Fields unknown to `Format:` are kept in `extra_fields` so they are not lost.
 
-`Event`: `kind (Dialogue|Comment|Picture|Sound|Movie|Command)`, `layer`, `marked` (SSA), `start`, `end`, `style`, `actor`, `margin_l/r/v` (+ `margin_t/b` for v4++), `effect`, `text`, plus `id` (stable, used for undo and GUI selection).
+`Event`: `kind (Dialogue|Comment|Picture|Sound|Movie|Command)`, `layer`, `marked` (SSA), `start`, `end`, `style`, `actor`, `margin_l/r/v` (+ `margin_t/b` for v4++), `effect`, `text`, plus `id` (stable, used for undo and GUI selection). The ids of the `[Aegisub Extradata]` entries a line refers to, which a file has as `{=1=2}` before the text, are a field of their own (`extradata`), as in Aegisub (`AssDialogue::ExtradataIds`): the edit box, the grid and every tool see the text without them, a tag put into the line's first override block cannot land among them, a copy of the line (duplicate, split, clipboard) refers to the same entries, and the writer puts them back before the text. Unlike Aegisub, saving does not drop the entries no line refers to any more.
 
 `Style`: all v4+ fields (name, font, size, 4 colours `&HAABBGGRR`, bold, italic, underline, strikeout, scale_x/y, spacing, angle, border_style, outline, shadow, alignment, margins, alpha_level, encoding), with v4 (SSA) ↔ v4+ (ASS) conversion, i.e. numpad ↔ legacy alignment.
 

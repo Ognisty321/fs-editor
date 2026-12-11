@@ -992,10 +992,16 @@ fn line_fields_extradata_and_insert_like_aegisub() {
     let out = s.run_macro(0, &d, &[1], Some(1), &Context::default());
     let out = out.unwrap_or_else(|e| panic!("{e}\n{}", f.log()));
     let new = &out.commits.last().unwrap().1;
-    assert_eq!(new.event(0).unwrap().text, "{=0=1}0.3");
-    assert_eq!(new.event(0).unwrap().actor, "A, B");
+    // the ids of the two entries are the line's, apart from its text, and before it in the file
+    let line = new.event(0).unwrap();
+    assert_eq!(
+        (line.text.as_str(), line.extradata.as_slice()),
+        ("0.3", &[0, 1][..])
+    );
+    assert_eq!(line.actor, "A, B");
     let text = new.to_ass_string();
     assert!(text.contains(",A; B,") && text.contains("Data: 0,") && text.contains("Data: 1,"));
+    assert!(text.contains(",{=0=1}0.3\n"), "{text}");
     assert!(text.contains("Style: Added,"));
     // nothing returned: the selected event keeps its row although a style went in above it
     assert_eq!((out.selection, out.active), (vec![1], Some(1)));

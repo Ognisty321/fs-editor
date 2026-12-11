@@ -23,5 +23,5 @@ pub mod vfr;
 
 pub use ass::{Document, EventEntry, EventId, SectionKind};
 pub use color::Color;
-pub use model::{AssVersion, Event, EventKind, Style};
+pub use model::{AssVersion, Event, EventKind, Style, split_extradata};
 pub use time::Time;

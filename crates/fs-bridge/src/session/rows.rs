@@ -959,6 +959,46 @@ mod tests {
         assert_eq!((s.row(1).start, s.row(2).end), (7000, 5000));
     }
 
+    /// A line's extradata ids stay out of its text, as in Aegisub, and go where the line goes.
+    #[test]
+    fn extradata_ids_stay_out_of_the_text() {
+        let src = ASS.replace(",,one\n", ",,{=1=2}{\\an8}one\n")
+            + "\n[Aegisub Extradata]\nData: 1,k,ev\nData: 2,l,ew\n";
+        let mut s = session(&src);
+        assert_eq!(s.row(0).text, "{\\an8}one");
+        assert_eq!(s.ed.doc.to_ass_string(), src);
+        // a tag for the line's first block goes into the line's own, not among the ids
+        s.set_tags(&[0], "\\pos(1,2)", "");
+        let text = s.row(0).text;
+        assert!(
+            text.starts_with("{\\an8") && text.contains("\\pos(1,2)"),
+            "{text}"
+        );
+        let written = s.ed.doc.to_ass_string();
+        assert!(
+            written.contains(&format!(",,{{=1=2}}{text}\n")),
+            "{written}"
+        );
+        // copies of the line refer to the same entries: a duplicate, a copy pasted in
+        let copy = s.copy_rows(&[0]);
+        assert!(copy.ends_with(&format!(",,{{=1=2}}{text}")), "{copy}");
+        s.duplicate_rows(&[0]);
+        s.paste_rows(0, &copy);
+        for row in 0..3 {
+            let e = s.main_events(&[row])[0];
+            assert_eq!(s.ed.doc.event(e).unwrap().extradata, [1, 2], "row {row}");
+            assert_eq!(s.row(row).text, text, "row {row}");
+        }
+        // typed over, the text is the line's new text and the ids are still its own
+        s.set_texts(&[1], &["new".into()], "Edit");
+        let e = s.main_events(&[1])[0];
+        let line = s.ed.doc.event(e).unwrap();
+        assert_eq!(
+            (line.text.as_str(), line.extradata.as_slice()),
+            ("new", &[1, 2][..])
+        );
+    }
+
     #[test]
     fn override_blocks_stay() {
         assert_eq!(

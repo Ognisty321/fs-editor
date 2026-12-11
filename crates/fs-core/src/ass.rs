@@ -1487,6 +1487,38 @@ fn parse_style_line(line: &str, fmt: &[StyleField], version: AssVersion) -> Opti
 mod tests {
     use super::*;
 
+    /// A line's extradata ids are read off its text and written back before it; a line nothing
+    /// changed is written as the file had it.
+    #[test]
+    fn extradata_ids_round_trip() {
+        let line = |kind: &str, text: &str| {
+            format!("{kind}: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{text}\n")
+        };
+        let src = format!(
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{}{}{}\n[Aegisub Extradata]\nData: 3,k,ev\n",
+            line("Dialogue", "{=007=12}{\\an8}one"),
+            line("Comment", "{=3}two"),
+            line("Dialogue", "{=x}three")
+        );
+        let mut d = Document::parse(&src);
+        let read: Vec<(Vec<u32>, &str)> = (d.events().iter())
+            .map(|e| (e.event.extradata.clone(), e.event.text.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (vec![7, 12], "{\\an8}one"),
+                (vec![3], "two"),
+                (vec![], "{=x}three")
+            ]
+        );
+        assert_eq!(d.to_ass_string(), src);
+        d.event_mut(0).unwrap().text = "ONE".into();
+        d.event_mut(1).unwrap().extradata.clear();
+        let written = (src.replace("{=007=12}{\\an8}one", "{=7=12}ONE")).replace("{=3}two", "two");
+        assert_eq!(d.to_ass_string(), written);
+    }
+
     #[test]
     fn reorder_styles_keeps_comments_and_eof() {
         let fmt = "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
