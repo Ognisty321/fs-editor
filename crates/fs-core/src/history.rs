@@ -272,6 +272,11 @@ impl Editor {
         !self.undo.is_empty()
     }
 
+    /// Memory the undo steps keep beyond the document, in bytes.
+    pub fn undo_bytes(&self) -> usize {
+        self.undo_bytes
+    }
+
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }

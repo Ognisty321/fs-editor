@@ -47,10 +47,9 @@ pub struct Session {
     disk_format: Format,
     encoding: &'static Encoding,
     bom: bool,
-    /// Content hashes of the events as loaded / as last saved, for the grid's number-cell state
-    /// (hashes, so the old lines are not kept alive).
-    loaded: HashMap<EventId, u64>,
-    saved: HashMap<EventId, u64>,
+    /// The events as loaded / as last saved, for the grid's number-cell state.
+    loaded: LineHashes,
+    saved: LineHashes,
     rows: Vec<TlRow>,
     /// [`Session::facts`] of `rows`, made when first asked for after a change.
     facts: RefCell<RowFactsCache>,
@@ -114,8 +113,8 @@ impl Default for Session {
             disk_format: Format::Ass,
             encoding: encoding_rs::UTF_8,
             bom: true,
-            loaded: HashMap::new(),
-            saved: HashMap::new(),
+            loaded: LineHashes::default(),
+            saved: LineHashes::default(),
             rows: Vec::new(),
             facts: RefCell::default(),
             tl: false,
@@ -163,8 +162,7 @@ impl Backup {
 /// its thread.
 pub struct EmbeddedSubs {
     loaded: fs_formats::Loaded,
-    /// The lines' hashes, as [`events_by_id`] gives them.
-    hashes: HashMap<EventId, u64>,
+    hashes: LineHashes,
 }
 
 impl EmbeddedSubs {
@@ -181,14 +179,34 @@ impl EmbeddedSubs {
             fs_formats::load_bytes(text.as_bytes(), Some(ext), &LoadOptions::default())
                 .map_err(|e| format!("{video}: {e}"))?;
         loaded.format = Format::Ass;
-        let hashes = events_by_id(&loaded.doc);
+        let hashes = LineHashes::of(&loaded.doc);
         Ok(Self { loaded, hashes })
+    }
+}
+
+/// Undo steps that keep this many bytes are freed apart, as a script of many lines is.
+const FREED_APART_BYTES: usize = 16 << 20;
+
+/// Gives back the memory of a script and its undo history, which closing its tab or opening
+/// another file in it does not wait for when there is much of it ([`crate::free`]).
+fn discard(ed: Editor) {
+    if ed.doc.event_count() >= crate::free::APART_LINES || ed.undo_bytes() >= FREED_APART_BYTES {
+        crate::free::apart(ed);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        discard(std::mem::replace(
+            &mut self.ed,
+            Editor::new(Document::default()),
+        ));
     }
 }
 
 impl Session {
     fn snapshot_loaded(&mut self) {
-        self.loaded = events_by_id(&self.ed.doc);
+        self.loaded = LineHashes::of(&self.ed.doc);
         self.saved = self.loaded.clone();
     }
 
@@ -369,21 +387,21 @@ impl Session {
     }
 
     fn load(&mut self, l: fs_formats::Loaded, path: Option<PathBuf>) {
-        let hashes = events_by_id(&l.doc);
+        let hashes = LineHashes::of(&l.doc);
         self.load_hashed(l.doc, (l.format, l.encoding, l.bom), path, hashes);
     }
 
     /// The document becomes the session's, with its format, encoding and BOM; `hashes` are its
-    /// lines' ([`events_by_id`]), which mark what was edited since.
+    /// lines' ([`LineHashes::of`]), which mark what was edited since.
     fn load_hashed(
         &mut self,
         doc: Document,
         (format, encoding, bom): (Format, &'static Encoding, bool),
         path: Option<PathBuf>,
-        hashes: HashMap<EventId, u64>,
+        hashes: LineHashes,
     ) {
         let limit = self.ed.limit;
-        self.ed = Editor::new(doc);
+        discard(std::mem::replace(&mut self.ed, Editor::new(doc)));
         self.ed.limit = limit;
         self.subs_fps = None;
         self.filter_settings.clear();
@@ -392,7 +410,7 @@ impl Session {
         self.disk_format = format;
         self.encoding = encoding;
         self.bom = bom;
-        self.saved.clone_from(&hashes);
+        self.saved = hashes.clone();
         self.loaded = hashes;
         self.refresh();
     }
@@ -412,6 +430,10 @@ impl Session {
     pub fn save(&mut self, path: &str) -> Result<(), String> {
         let p = PathBuf::from(path);
         let format = self.format_for(&p);
+        // As Aegisub before it writes (`SubsController::Save`): the extradata no line refers
+        // to any more goes. Like there it is no step of its own: undoing what took a line's
+        // data away brings back the script that had both.
+        fs_core::extradata::clean(&mut self.ed.doc);
         (self.encoding, self.bom) =
             fs_formats::save_file(&self.ed.doc, &p, format, &self.save_options())
                 .map_err(|e| format!("{path}: {e}"))?;
@@ -419,7 +441,7 @@ impl Session {
         self.format = format;
         self.disk_format = format;
         self.ed.mark_saved();
-        self.saved = events_by_id(&self.ed.doc);
+        self.saved = LineHashes::of(&self.ed.doc);
         self.generation += 1;
         Ok(())
     }
@@ -686,11 +708,50 @@ fn event_hash(ev: &fs_core::Event) -> u64 {
     BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(ev)
 }
 
-fn events_by_id(doc: &Document) -> HashMap<EventId, u64> {
-    doc.events()
-        .iter()
-        .map(|e| (e.id, event_hash(&e.event)))
-        .collect()
+/// The fewest lines a thread hashes: a script of under twice as many is hashed where it is.
+const HASHED_PER_THREAD: usize = 8192;
+
+/// The content hashes of a script's events at some moment (as loaded, as last saved), which
+/// the grid's number cell compares a line with. Hashes, so the old lines are not kept alive;
+/// by id in a sorted list, which a script of hundreds of thousands of lines fills at once
+/// where a map would hash every key into place; shared, as a script's two are the same until
+/// it is saved.
+#[derive(Clone)]
+pub(crate) struct LineHashes(Arc<[(EventId, u64)]>);
+
+impl Default for LineHashes {
+    fn default() -> Self {
+        Self(Arc::from([]))
+    }
+}
+
+impl LineHashes {
+    /// Of every line of `doc`, the lines split over the machine's cores when there are many:
+    /// a heavily typeset script is a hundred megabytes to hash, at load and at every save.
+    pub(crate) fn of(doc: &Document) -> Self {
+        let hashed = |_, entries: &[Arc<EventEntry>]| -> Vec<(EventId, u64)> {
+            entries
+                .iter()
+                .map(|e| (e.id, event_hash(&e.event)))
+                .collect()
+        };
+        let mut parts = fs_core::par::map_chunks(doc.events(), HASHED_PER_THREAD, hashed);
+        let mut hashes = match parts.len() {
+            1 => parts.swap_remove(0),
+            _ => parts.concat(),
+        };
+        // in the order of the ids already, unless lines were moved or new ones put between
+        if !hashes.is_sorted_by_key(|h| h.0) {
+            hashes.sort_unstable_by_key(|h| h.0);
+        }
+        Self(hashes.into())
+    }
+
+    /// Whether the line `id` was there with this content.
+    pub(crate) fn has(&self, id: EventId, hash: u64) -> bool {
+        let at = self.0.binary_search_by_key(&id, |h| h.0);
+        at.is_ok_and(|i| self.0[i].1 == hash)
+    }
 }
 
 fn sync_originals(d: &mut Document, pairs: &[(usize, usize)]) {
@@ -819,6 +880,41 @@ mod tests {
         assert_eq!(s.project_value("Keyframes File"), "k.txt");
         assert_eq!(s.project_value("Video File"), "");
         assert_eq!(s.info_value("Keyframes File"), "");
+    }
+
+    /// Saving takes out the extradata no line refers to, as Aegisub's does; an autosave is
+    /// the script as it is, and undoing past the save has the data again.
+    #[test]
+    fn saving_drops_the_extradata_no_line_refers_to() {
+        let src = ASS.replace(",,one\n", ",,{=1}one\n")
+            + "\n[Aegisub Extradata]\nData: 1,k,ev\nData: 2,l,ew\n";
+        let mut s = session(&src);
+        let path = s.file_info().path;
+        let read = |p: &str| std::fs::read_to_string(p).unwrap();
+        // entry 2 was never a line's: the first save takes it out, and nothing else
+        s.save(&path).unwrap();
+        assert_eq!(read(&path), src.replace("Data: 2,l,ew\n", ""));
+        assert!(!s.file_info().modified && !s.can_undo());
+        // the line that had entry 1 goes: an autosave still has the entry, a save has not
+        // the section either
+        s.delete_rows(&[0]);
+        let out = std::env::temp_dir().join(format!("fsb-extradata-{}.ass", std::process::id()));
+        s.autosave(out.to_str().unwrap()).unwrap();
+        assert!(read(out.to_str().unwrap()).contains("Data: 1,k,ev"));
+        std::fs::remove_file(out).unwrap();
+        s.save(&path).unwrap();
+        let saved = read(&path);
+        assert!(
+            !saved.contains("Extradata") && !saved.contains("Data:"),
+            "{saved}"
+        );
+        assert!(!saved.ends_with("\n\n"), "{saved:?}");
+        assert!(!s.file_info().modified);
+        // the line back, its data is back with it
+        assert!(s.undo());
+        assert!(s.file_info().modified);
+        s.save(&path).unwrap();
+        assert_eq!(read(&path), src.replace("Data: 2,l,ew\n", ""));
     }
 
     #[test]

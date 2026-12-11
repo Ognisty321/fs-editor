@@ -25,6 +25,7 @@
 #include <QSettings>
 #include <QScrollBar>
 #include <QSplitter>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -153,6 +154,9 @@ QString TabPanel::title() const {
 }
 
 namespace {
+// The backup of a file this large is copied on a thread of the pool.
+constexpr qint64 kBackupApartBytes = 4 << 20;
+
 struct TextImport {
     QString separator, comment;
     bool blank;
@@ -207,8 +211,14 @@ bool TabPanel::openSubs(const QString &path, const QString &encoding) {
                                   fi.absolutePath() != QFileInfo(autosaveDir()).absoluteFilePath()) {
         const QString copy = autosaveDir() + "/" + fi.completeBaseName() + ".ORIGINAL." + fi.suffix();
         QDir().mkpath(autosaveDir());
-        QFile::remove(copy);
-        QFile::copy(path, copy);
+        const auto backUp = [path, copy] {
+            QFile::remove(copy);
+            QFile::copy(path, copy);
+        };
+        // a heavily typeset script is a hundred megabytes to copy, which the window does not
+        // wait for (the pool's threads are waited for as the program ends)
+        if (fi.size() >= kBackupApartBytes) QThreadPool::globalInstance()->start(backUp);
+        else backUp();
     }
     m_sel.clear();
     m_active = 0;

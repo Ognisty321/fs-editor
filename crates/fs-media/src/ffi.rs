@@ -28,6 +28,17 @@ pub(crate) mod bridge {
         data: Vec<u8>,
     }
 
+    /// A line for a script that is brought up to date by its changed lines: its times, and
+    /// where in the text given along with it is what libass reads of it, a Matroska block's
+    /// text (`ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct FreshEvent {
+        start_ms: i64,
+        duration_ms: i64,
+        begin: usize,
+        end: usize,
+    }
+
     struct Chapter {
         start_ms: i64,
         title: String,
@@ -175,6 +186,21 @@ pub(crate) mod bridge {
         fn subs_add_font(r: Pin<&mut SubtitleRenderer>, name: &str, data: &[u8]);
         fn subs_refresh_fonts(r: Pin<&mut SubtitleRenderer>);
         fn subs_set_script(r: Pin<&mut SubtitleRenderer>, ass: &str) -> Result<()>;
+        fn subs_set_frame_script(r: Pin<&mut SubtitleRenderer>, ass: &str) -> Result<()>;
+        fn subs_show_whole(r: Pin<&mut SubtitleRenderer>);
+        fn subs_events_are(r: &SubtitleRenderer, starts: &[i64], durations: &[i64]) -> bool;
+        fn subs_replace_events(
+            r: Pin<&mut SubtitleRenderer>,
+            at: &[i32],
+            fresh: &[FreshEvent],
+            text: &[u8],
+        ) -> Result<bool>;
+        fn subs_rearrange_events(
+            r: Pin<&mut SubtitleRenderer>,
+            from: &[i32],
+            fresh: &[FreshEvent],
+            text: &[u8],
+        ) -> Result<bool>;
         fn subs_bounds(
             r: Pin<&mut SubtitleRenderer>,
             ms: i64,

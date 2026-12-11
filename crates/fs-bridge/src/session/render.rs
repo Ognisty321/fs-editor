@@ -13,8 +13,18 @@ use super::Session;
 /// What `Session::render_subs` hands to the render thread.
 pub struct RenderSubs {
     pub(crate) doc: Document,
-    tl_only: bool,
-    at_ms: i64,
+    /// Only the translations are shown: the script is not the document's.
+    pub(crate) tl_only: bool,
+    /// Not negative: the lines shown at this time are wanted, not the whole script.
+    pub(crate) at_ms: i64,
+}
+
+/// The window lets go of the script it last sent when it sends the next one, by which time
+/// an edit may have left this the only holder of the lines as they were.
+impl Drop for RenderSubs {
+    fn drop(&mut self) {
+        crate::free::document(std::mem::take(&mut self.doc));
+    }
 }
 
 impl RenderSubs {
@@ -142,6 +152,7 @@ pub(crate) fn render_script(mut doc: Document) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::session::Session;
     use crate::session::fixtures::{ASS, session};
 
     #[test]
@@ -197,6 +208,139 @@ mod tests {
                     && !text.contains("[Graphics]")
                     && text.contains("[Events]")
             );
+        }
+    }
+
+    /// A script libass holds is brought up to date by its changed lines, edit after edit, and
+    /// draws as the same script read anew does: also where lines pushed each other out of the
+    /// way before the edit, which libass remembers of a script it keeps.
+    #[test]
+    fn a_script_kept_up_by_its_changed_lines_draws_as_one_read_anew() {
+        use crate::media::{Renderer, ScriptLoad};
+        // drawings, which need no font: two that meet at the bottom, one placed, one in the middle
+        const SCRIPT: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1\nStyle: Top,Arial,30,&H0000FFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,8,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\p1}m 0 0 l 200 0 200 30 0 30\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\c&H0000FF&}{\\p1}m 0 0 l 200 0 200 30 0 30\nComment: 0,0:00:01.00,0:00:06.00,Default,,0,0,0,,{\\p1}m 0 0 l 200 0 200 30 0 30\nDialogue: 1,0:00:02.00,0:00:05.00,Top,,0,0,0,,{\\an7\\pos(20,20)}{\\p1}m 0 0 l 200 0 200 30 0 30\nDialogue: 0,0:00:04.00,0:00:06.00,Default,,0,0,0,,{\\an5}{\\p1}m 0 0 l 200 0 200 30 0 30\nDialogue: 0,0:00:05.00,0:00:06.00,Top,,0,0,0,,last line\n";
+        let (w, h) = (640usize, 360usize);
+        let frame = |r: &mut Renderer, ms: i64| {
+            let mut rgba = vec![0u8; w * h * 4];
+            r.overlay(ms, w, h, w, h, &mut rgba).unwrap();
+            rgba
+        };
+        let times = [500, 1500, 2500, 3500, 4500, 5500];
+        let mut s = session(SCRIPT);
+        let mut kept = Renderer::new().unwrap();
+        kept.load_subs(&s.render_subs(false, -1)).unwrap();
+        assert!(kept.keeps_up());
+        assert!(
+            times
+                .iter()
+                .any(|&ms| frame(&mut kept, ms).iter().any(|&p| p != 0))
+        );
+        // the script goes to `kept` as the window sends it (`at`: right after an edit, the frame
+        // shown; -1: the whole of it), and every frame is compared with a renderer's that reads it
+        let check = |kept: &mut Renderer, s: &Session, at: i64, how: ScriptLoad, what: &str| {
+            kept.load_subs(&s.render_subs(false, at)).unwrap();
+            assert_eq!(kept.last_load, how, "{what}");
+            let mut anew = Renderer::new().unwrap();
+            anew.load_subs(&s.render_subs(false, -1)).unwrap();
+            for &ms in times
+                .iter()
+                .filter(|&&ms| how != ScriptLoad::Frame || ms == at)
+            {
+                assert!(
+                    frame(kept, ms) == frame(&mut anew, ms),
+                    "{what}: the frame at {ms} ms"
+                );
+            }
+        };
+        let patched = ScriptLoad::Patched;
+        // a line's text, as it is typed
+        let mut r = s.row(1);
+        r.text = r.text.replace("200 0 200", "300 0 300");
+        s.set_row(1, &r, "type");
+        check(&mut kept, &s, 1500, patched, "text");
+        // its times and layer
+        (r.start, r.end, r.layer) = (1500, 4500, 2);
+        s.set_row(1, &r, "");
+        check(&mut kept, &s, 1500, patched, "times");
+        check(&mut kept, &s, -1, patched, "the same script again");
+        // the line under it becomes a comment: the one above comes down
+        let mut first = s.row(0);
+        first.comment = true;
+        s.set_row(0, &first, "");
+        check(&mut kept, &s, 2500, patched, "a line commented out");
+        // the comment becomes a line
+        let mut note = s.row(2);
+        note.comment = false;
+        s.set_row(2, &note, "");
+        check(&mut kept, &s, -1, patched, "a comment made a line");
+        // lines come, go and move
+        assert_eq!(s.duplicate_rows(&[3, 4]).len(), 2);
+        check(&mut kept, &s, 4500, patched, "duplicated");
+        s.delete_rows(&[1]);
+        check(&mut kept, &s, 2500, patched, "deleted");
+        s.move_rows(&[0], 3);
+        check(&mut kept, &s, -1, patched, "moved");
+        let new = s.insert_row(2, 500, 5500);
+        let mut r = s.row(new);
+        r.text = "{\\p1}m 0 0 l 120 0 120 90 0 90".into();
+        s.set_row(new, &r, "");
+        check(&mut kept, &s, 500, patched, "inserted");
+        s.sort_rows(0, false, &[]);
+        check(&mut kept, &s, -1, patched, "sorted");
+        for _ in 0..3 {
+            assert!(s.undo());
+        }
+        check(&mut kept, &s, 3500, patched, "undone");
+        // more than the picture waits for right after an edit: the frame's lines first, the
+        // whole script by its changed lines when another frame is wanted
+        let long = format!(
+            "{{{}}}{}",
+            "x".repeat(crate::media::SOON_BYTES),
+            "{\\p1}m 0 0 l 200 0 200 30 0 30"
+        );
+        s.set_texts(&[0, 1], &[long.clone(), long], "Long lines");
+        check(&mut kept, &s, 2500, ScriptLoad::Frame, "much changed");
+        check(&mut kept, &s, -1, patched, "much changed, whole");
+        // anything but the lines: read anew, and kept up again from there
+        s.set_info_value("PlayResX", "1280", "");
+        check(&mut kept, &s, 2500, ScriptLoad::Frame, "a property");
+        check(&mut kept, &s, -1, ScriptLoad::Read, "a property, whole");
+        assert!(kept.keeps_up());
+        let mut r = s.row(2);
+        r.text = "{\\p1}m 0 0 l 120 0 120 90 0 90".into();
+        s.set_row(2, &r, "");
+        check(&mut kept, &s, 2500, patched, "text after a property");
+        // every line gone but the one a script always has
+        let all: Vec<usize> = (0..s.row_count()).collect();
+        s.delete_rows(&all);
+        check(&mut kept, &s, -1, patched, "emptied");
+    }
+
+    /// A script libass reads otherwise than the document has it is read anew after every edit:
+    /// a time spelled its own way, a line that is not `Dialogue:` to the letter.
+    #[test]
+    fn a_script_libass_reads_its_own_way_is_not_kept_up() {
+        use crate::media::{Renderer, ScriptLoad};
+        for odd in ["0,0:00:01.5,0:00:03.00", "0,0:00:01.00,0:00:03.00"] {
+            let kind = if odd.contains("1.5") {
+                "Dialogue"
+            } else {
+                "dialogue"
+            };
+            let mut s = session(&ASS.replace(
+                "Dialogue: 0,0:00:01.00,0:00:02.00",
+                &format!("{kind}: {odd}"),
+            ));
+            let mut r = Renderer::new().unwrap();
+            r.load_subs(&s.render_subs(false, -1)).unwrap();
+            assert!(!r.keeps_up(), "{kind}: {odd}");
+            let mut row = s.row(1);
+            row.text = "changed".into();
+            s.set_row(1, &row, "");
+            r.load_subs(&s.render_subs(false, 3500)).unwrap();
+            assert_eq!(r.last_load, ScriptLoad::Frame);
+            r.load_subs(&s.render_subs(false, -1)).unwrap();
+            assert_eq!(r.last_load, ScriptLoad::Read);
         }
     }
 }

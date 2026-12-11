@@ -113,10 +113,14 @@ pub fn detect_format(text: &str, ext: Option<&str>) -> Option<Format> {
         .iter()
         .any(|l| l.eq_ignore_ascii_case("[script info]") || l.eq_ignore_ascii_case("[events]"))
     {
+        // the script type is said before the events, and a heavily typeset script is a hundred
+        // megabytes of those: they are not looked through for it
         let ssa = sample.iter().any(|l| l.eq_ignore_ascii_case("[v4 styles]"))
             || text
                 .lines()
-                .any(|l| l.trim().eq_ignore_ascii_case("ScriptType: v4.00"));
+                .map(str::trim)
+                .take_while(|l| !l.eq_ignore_ascii_case("[events]"))
+                .any(|l| l.eq_ignore_ascii_case("ScriptType: v4.00"));
         return Some(if ssa { Format::Ssa } else { Format::Ass });
     }
     if sample.iter().take(3).any(|l| l.starts_with("<TextStream")) {

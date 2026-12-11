@@ -8,6 +8,7 @@
 //! works costs O(1) on any file size, and an undo point copies no lines.
 
 use fs_core::ass::{InfoEntry, Section, SectionBody, SectionKind, StyleEntry};
+use fs_core::extradata::{data_line, inline_decode};
 use fs_core::model::{EventKind, fmt_f64};
 use fs_core::text::RawLine;
 use fs_core::{Color, Document, Event, EventEntry, Style, Time};
@@ -191,26 +192,6 @@ impl FromIterator<Line> for Lines {
 
 // ---- Aegisub extradata ---------------------------------------------------------
 
-fn inline_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'#'
-            && i + 2 < b.len()
-            && b[i + 1].is_ascii_hexdigit()
-            && b[i + 2].is_ascii_hexdigit()
-        {
-            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn inline_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -249,14 +230,9 @@ fn uu_decode(s: &str) -> String {
 fn extradata(doc: &Document) -> Vec<(u32, (String, String))> {
     let mut out = Vec::new();
     for l in doc.raw_section(SectionKind::Extradata).unwrap_or(&[]) {
-        let Some(rest) = l.text.strip_prefix("Data:") else {
+        let Some((id, key, val)) = data_line(&l.text) else {
             continue;
         };
-        let mut it = rest.trim_start().splitn(3, ',');
-        let (Some(id), Some(key), Some(val)) = (it.next(), it.next(), it.next()) else {
-            continue;
-        };
-        let Ok(id) = id.trim().parse() else { continue };
         let value = match val.split_at_checked(1) {
             Some(("u", v)) => uu_decode(v),
             Some(("e", v)) => inline_decode(v),

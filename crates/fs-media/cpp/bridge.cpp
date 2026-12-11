@@ -2,6 +2,10 @@
 
 #include "fs-media/src/ffi.rs.h"
 
+#include <optional>
+#include <string_view>
+#include <vector>
+
 namespace fsmedia::ffi {
 
 namespace {
@@ -14,6 +18,20 @@ rust::String str(const std::string &s) { return rust::String::lossy(s.data(), s.
 
 Progress progress_of(ProgressSink &sink) {
     return [&sink](int64_t done, int64_t total) { return sink.report(done, total); };
+}
+
+// The lines `fresh` names in `text`; none when one of them is not within it.
+std::optional<std::vector<SubtitleLine>> lines_of(rust::Slice<const FreshEvent> fresh,
+                                                  rust::Slice<const uint8_t> text) {
+    std::vector<SubtitleLine> lines;
+    lines.reserve(fresh.size());
+    for (const FreshEvent &f : fresh) {
+        if (f.begin > f.end || f.end > text.size())
+            return std::nullopt;
+        const auto *chunk = reinterpret_cast<const char *>(text.data()) + f.begin;
+        lines.push_back({f.start_ms, f.duration_ms, std::string_view(chunk, f.end - f.begin)});
+    }
+    return lines;
 }
 
 }  // namespace
@@ -158,6 +176,30 @@ void subs_add_font(SubtitleRenderer &r, rust::Str name, rust::Slice<const uint8_
 void subs_refresh_fonts(SubtitleRenderer &r) { r.refresh_fonts(); }
 
 void subs_set_script(SubtitleRenderer &r, rust::Str ass) { r.set_script(std::string_view(ass.data(), ass.size())); }
+
+void subs_set_frame_script(SubtitleRenderer &r, rust::Str ass) {
+    r.set_frame_script(std::string_view(ass.data(), ass.size()));
+}
+
+void subs_show_whole(SubtitleRenderer &r) { r.show_whole(); }
+
+bool subs_events_are(const SubtitleRenderer &r, rust::Slice<const int64_t> starts,
+                     rust::Slice<const int64_t> durations) {
+    return r.events_are(std::span<const int64_t>(starts.data(), starts.size()),
+                        std::span<const int64_t>(durations.data(), durations.size()));
+}
+
+bool subs_replace_events(SubtitleRenderer &r, rust::Slice<const int32_t> at, rust::Slice<const FreshEvent> fresh,
+                         rust::Slice<const uint8_t> text) {
+    const auto lines = lines_of(fresh, text);
+    return lines && r.replace_events(std::span<const int32_t>(at.data(), at.size()), *lines);
+}
+
+bool subs_rearrange_events(SubtitleRenderer &r, rust::Slice<const int32_t> from,
+                           rust::Slice<const FreshEvent> fresh, rust::Slice<const uint8_t> text) {
+    const auto lines = lines_of(fresh, text);
+    return lines && r.rearrange_events(std::span<const int32_t>(from.data(), from.size()), *lines);
+}
 
 bool subs_bounds(SubtitleRenderer &r, int64_t ms, int32_t w, int32_t h, rust::Slice<int32_t> bounds) {
     return r.bounds(ms, w, h, std::span<int32_t>(bounds.data(), bounds.size()));

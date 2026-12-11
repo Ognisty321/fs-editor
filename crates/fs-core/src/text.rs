@@ -62,26 +62,18 @@ pub fn split_lines(s: &str) -> Vec<(&str, LineEnding)> {
     let mut out = Vec::new();
     let b = s.as_bytes();
     let mut start = 0;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\n' => {
-                out.push((&s[start..i], LineEnding::Lf));
-                i += 1;
-                start = i;
-            }
-            b'\r' => {
-                if i + 1 < b.len() && b[i + 1] == b'\n' {
-                    out.push((&s[start..i], LineEnding::CrLf));
-                    i += 2;
-                } else {
-                    out.push((&s[start..i], LineEnding::Cr));
-                    i += 1;
-                }
-                start = i;
-            }
-            _ => i += 1,
+    // the line ends found a vector register at a time: a typeset line is kilobytes long
+    for i in memchr::memchr2_iter(b'\n', b'\r', b) {
+        if i < start {
+            continue; // the \n of a \r\n already taken
         }
+        let (ending, next) = match (b[i], b.get(i + 1)) {
+            (b'\n', _) => (LineEnding::Lf, i + 1),
+            (_, Some(b'\n')) => (LineEnding::CrLf, i + 2),
+            _ => (LineEnding::Cr, i + 1),
+        };
+        out.push((&s[start..i], ending));
+        start = next;
     }
     if start < b.len() {
         out.push((&s[start..], LineEnding::None));
@@ -118,6 +110,30 @@ pub fn ending_of(text: &str) -> LineEnding {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lines_keep_their_endings() {
+        use super::LineEnding::{Cr, CrLf, Lf, None};
+        let split = super::split_lines;
+        assert_eq!(split(""), []);
+        assert_eq!(split("a"), [("a", None)]);
+        assert_eq!(split("a\n"), [("a", Lf)]);
+        assert_eq!(
+            split("a\r\nb\rc\n\nd"),
+            [("a", CrLf), ("b", Cr), ("c", Lf), ("", Lf), ("d", None)]
+        );
+        assert_eq!(
+            split("\r\r\n\n\r"),
+            [("", Cr), ("", CrLf), ("", Lf), ("", Cr)]
+        );
+        // long lines, as the search goes by more than a byte at a time
+        let long = "x".repeat(1000);
+        let text = format!("{long}\r\n{long}\n{long}\r{long}");
+        assert_eq!(
+            split(&text),
+            [(&*long, CrLf), (&*long, Lf), (&*long, Cr), (&*long, None)]
+        );
+    }
+
     use super::*;
 
     #[test]

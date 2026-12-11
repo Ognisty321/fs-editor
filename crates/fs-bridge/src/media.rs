@@ -237,8 +237,30 @@ impl Video {
     }
 }
 
+/// How a script got to libass ([`Renderer::load_subs`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptLoad {
+    /// Written out whole and read.
+    Read,
+    /// One frame's lines written and read, beside the whole script libass holds.
+    Frame,
+    /// The whole script libass holds, brought up to date by its changed lines.
+    Patched,
+}
+
+/// Right after an edit the picture waits for no more changed lines than this, in bytes of
+/// them for libass to read: past it the frame's own lines are read instead, and the whole
+/// script is brought up to date when another frame is wanted.
+pub(crate) const SOON_BYTES: usize = 1 << 20;
+
 pub struct Renderer {
-    ass: fs_media::SubtitleRenderer,
+    /// libass with its copy of the script, which [`Drop`] hands on to be freed.
+    ass: std::mem::ManuallyDrop<fs_media::SubtitleRenderer>,
+    /// The document libass's whole script was read from, while its lines are known to be
+    /// libass's events one for one: a later script is had from it by the lines that changed.
+    whole: Option<crate::track::Held>,
+    /// How the last script got to libass.
+    pub(crate) last_load: ScriptLoad,
     /// The `[Fonts]` section last registered.
     section: Option<Arc<Section>>,
     /// The names of the script's fonts registered, to notice one taken out.
@@ -247,10 +269,26 @@ pub struct Renderer {
     media: Option<String>,
 }
 
+/// The window lets go of a renderer on its own thread, when the video's tab closes or another
+/// video is opened in it. libass's copy of a heavily typeset script is as many allocations
+/// as the script's own lines (57 ms to free of the 155 MB one), and its caches of what it
+/// drew are more: both it and the document it read are freed apart.
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        if let Some(held) = self.whole.take() {
+            held.let_go();
+        }
+        // SAFETY: the field is not used again: this is the end of the renderer.
+        crate::free::apart(unsafe { std::mem::ManuallyDrop::take(&mut self.ass) });
+    }
+}
+
 impl Renderer {
     pub fn new() -> Result<Self, String> {
         Ok(Renderer {
-            ass: Self::fresh()?,
+            ass: std::mem::ManuallyDrop::new(Self::fresh()?),
+            whole: None,
+            last_load: ScriptLoad::Read,
             section: None,
             script_fonts: HashSet::new(),
             media: None,
@@ -273,9 +311,46 @@ impl Renderer {
 
     /// The subtitles' script and embedded fonts (which the script leaves out; decoded again
     /// only when the `[Fonts]` section changed). Runs on the render thread.
+    ///
+    /// A script whose lines alone differ from the one libass holds is not written out and
+    /// read again: libass gets the changed lines (`track`). So an edit shows at once in any
+    /// frame, where a script of 155 MB took 0.7 s to read again; right after an edit that
+    /// changed more than a little, the frame's lines are read first, as Aegisub does.
     pub fn load_subs(&mut self, subs: &crate::session::RenderSubs) -> Result<(), String> {
         self.add_script_fonts(&subs.doc);
-        self.set_script(&subs.script())
+        let frame_only = subs.at_ms >= 0;
+        if !subs.tl_only
+            && let Some(held) = self.whole.take()
+        {
+            let limit = if frame_only { SOON_BYTES } else { usize::MAX };
+            match held.change(&subs.doc, limit) {
+                Some(change) if change.apply(&mut self.ass) => {
+                    self.whole = held.brought_to(&subs.doc, &change);
+                    self.ass.show_whole();
+                    self.last_load = ScriptLoad::Patched;
+                    return Ok(());
+                }
+                // libass's script is as it was
+                _ => self.whole = Some(held),
+            }
+        }
+        let script = subs.script();
+        if frame_only {
+            // the whole script stays as libass read it, to be brought up to date later
+            self.last_load = ScriptLoad::Frame;
+            return (self.ass.set_frame_script(&script)).map_err(|e| e.to_string());
+        }
+        self.set_script(&script)?;
+        if !subs.tl_only {
+            self.whole = crate::track::held(&subs.doc, &self.ass);
+        }
+        Ok(())
+    }
+
+    /// Whether libass's whole script is one a later script is had from by its changed lines.
+    #[cfg(test)]
+    pub(crate) fn keeps_up(&self) -> bool {
+        self.whole.is_some()
     }
 
     /// The script's `[Fonts]`, registered again only when the section changed. A font taken out
@@ -292,7 +367,8 @@ impl Renderer {
         if !self.script_fonts.is_subset(&names)
             && let Ok(ass) = Self::fresh()
         {
-            self.ass = ass;
+            *self.ass = ass;
+            self.whole = None;
             if let Some(media) = self.media.take() {
                 self.load_attached_fonts(&media);
             }
@@ -302,6 +378,8 @@ impl Renderer {
     }
 
     pub fn set_script(&mut self, ass: &str) -> Result<(), String> {
+        self.whole = None;
+        self.last_load = ScriptLoad::Read;
         self.ass.set_script(ass).map_err(|e| e.to_string())
     }
 
@@ -741,6 +819,30 @@ mod tests {
         let Ok(path) = std::env::var("FSED_BENCH_SUBS") else {
             return;
         };
+        // an open's parts, then the open itself
+        let t0 = Instant::now();
+        let bytes = std::fs::read(&path).unwrap();
+        let read = t0.elapsed();
+        let t0 = Instant::now();
+        let (text, _) = fs_formats::encoding::decode(&bytes, None);
+        let decoded = t0.elapsed();
+        let t0 = Instant::now();
+        let format = fs_formats::detect_format(&text, Some("ass"));
+        let detected = t0.elapsed();
+        let t0 = Instant::now();
+        let doc = fs_core::Document::parse(&text);
+        let parsed = t0.elapsed();
+        let t0 = Instant::now();
+        let hashes = crate::session::LineHashes::of(&doc);
+        let hashed = t0.elapsed();
+        let t0 = Instant::now();
+        drop((doc, hashes, text));
+        drop(bytes);
+        eprintln!(
+            "an open's parts: read {read:?}, decoded {decoded:?}, {format:?} found in {detected:?}, \
+             parsed {parsed:?}, hashed {hashed:?}, dropped {:?}",
+            t0.elapsed()
+        );
         let t0 = Instant::now();
         let mut s = crate::session::Session::default();
         s.open(&path).unwrap();
@@ -798,6 +900,63 @@ mod tests {
             );
             draw(&mut r, "its lines", ms);
         }
+        // edits as the window sends them: the frame shown right after one, then the whole
+        // script, which libass has by its changed lines where its own can be kept up
+        let ms = at.first().copied().unwrap_or(0);
+        let mut sent = |r: &mut Renderer, s: &crate::session::Session, what: &str| {
+            for (which, at) in [("the frame's", ms), ("the whole", -1)] {
+                let t0 = Instant::now();
+                r.load_subs(&s.render_subs(false, at)).unwrap();
+                let (took, how) = (t0.elapsed(), r.last_load);
+                eprintln!("{what}, {which} script: {took:?} ({how:?})");
+                draw(r, "then", ms);
+            }
+        };
+        sent(&mut r, &s, "no edit");
+        eprintln!("libass's script is kept up: {}", r.whole.is_some());
+        let shown = |s: &crate::session::Session| {
+            let events = s.ed.doc.events();
+            let at = |e: &fs_core::Event| !e.is_comment() && e.start.0 <= ms && ms < e.end.0;
+            events.iter().position(|e| at(&e.event)).unwrap_or(0)
+        };
+        let i = shown(&s);
+        let mut row = s.row(i);
+        row.text.push_str("{\\b1}");
+        s.set_row(i, &row, "");
+        sent(&mut r, &s, "a line's text");
+        s.delete_rows(&[i]);
+        sent(&mut r, &s, "a line deleted");
+        s.undo();
+        s.undo();
+        sent(&mut r, &s, "both undone");
+        let all: Vec<usize> = (0..s.row_count()).collect();
+        s.set_rows_field(&all, "effect", "bench");
+        sent(&mut r, &s, "every line's effect");
+        // what a save does before it writes, on the script as it was opened
+        s.undo();
+        let entries = |d: &fs_core::Document| {
+            let lines = d
+                .raw_section(fs_core::SectionKind::Extradata)
+                .unwrap_or(&[]);
+            (lines.iter())
+                .filter(|l| fs_core::extradata::data_line(&l.text).is_some())
+                .count()
+        };
+        let (mut doc, before) = (s.ed.doc.clone(), entries(&s.ed.doc));
+        let t = Instant::now();
+        let changed = fs_core::extradata::clean(&mut doc);
+        println!(
+            "extradata cleaned in {:?}: {} of {before} entries stay (changed: {changed})",
+            t.elapsed(),
+            entries(&doc)
+        );
+        // what closing the tab lets go of: libass's script and the document it was read from
+        let t = Instant::now();
+        drop(r);
+        println!("the renderer let go of in {:?}", t.elapsed());
+        let t = Instant::now();
+        drop(s);
+        println!("the session let go of in {:?}", t.elapsed());
     }
 
     /// FSED_BENCH_MEDIA=video.mkv cargo test --release -p fs-bridge bench_media -- --ignored --nocapture

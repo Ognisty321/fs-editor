@@ -3,11 +3,13 @@
 //! plus plain DTO structs. All editing logic stays in the Rust core.
 
 mod automation;
+mod free;
 mod kanji;
 mod media;
 mod session;
 mod spell;
 mod split;
+mod track;
 mod visual;
 
 use automation::{AutoloadJob, run_script_job};

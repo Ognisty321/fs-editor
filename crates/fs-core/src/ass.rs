@@ -6,6 +6,7 @@
 //! emitted verbatim; a modified entry is re-serialised field by field, reusing
 //! the original spelling of every field whose value did not change.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::model::{
@@ -254,10 +255,28 @@ impl Document {
 
     // ---- writing -------------------------------------------------------
 
+    /// About the bytes [`Document::to_ass_string`] writes, for its buffer: one that starts
+    /// small is outgrown a dozen times by a heavily typeset script, and copied each time.
+    fn written_len_hint(&self) -> usize {
+        let raws = |ls: &[RawLine]| ls.iter().map(|l| l.text.len() + 2).sum::<usize>();
+        let sections = self.sections.iter().map(|s| match &s.body {
+            SectionBody::Raw(l) => raws(l),
+            SectionBody::Info(sec) => 64 * sec.entries.len(),
+            SectionBody::Styles(sec) => 256 * sec.entries.len(),
+            SectionBody::Events(sec) => (sec.entries.iter())
+                .map(|e| {
+                    let line = e.orig.as_ref().map_or(e.event.text.len() + 96, |o| o.len());
+                    line + 2 + raws(&e.leading)
+                })
+                .sum(),
+        });
+        4096 + raws(&self.preamble) + sections.sum::<usize>()
+    }
+
     /// Serialise to text (without BOM).
     pub fn to_ass_string(&self) -> String {
         let mut w = Writer {
-            out: String::with_capacity(64 * 1024),
+            out: String::with_capacity(self.written_len_hint()),
             default_ending: self.default_ending,
             last_unterminated: false,
         };
@@ -884,7 +903,7 @@ impl Document {
     }
 }
 
-fn section_trailing_mut(body: &mut SectionBody) -> Option<&mut Vec<RawLine>> {
+pub(crate) fn section_trailing_mut(body: &mut SectionBody) -> Option<&mut Vec<RawLine>> {
     match body {
         SectionBody::Info(s) => Some(&mut s.trailing),
         SectionBody::Styles(s) => Some(&mut s.trailing),
@@ -946,6 +965,25 @@ enum Cur {
     Section(usize),
 }
 
+/// The fewest event lines a thread reads: a script of under twice as many is read by the
+/// thread that parses it.
+const EVENTS_PER_THREAD: usize = 4096;
+
+/// An event line met in the events section, to be read with the others ([`Parser::finish_events`]).
+struct EventJob<'a> {
+    /// 1-based, for a warning.
+    lineno: usize,
+    text: &'a str,
+    /// Where the fields begin in `text`, after `Dialogue: `.
+    fields: usize,
+    ending: LineEnding,
+    kind: EventKind,
+    /// Which of the formats met so far the line is in.
+    format: usize,
+    /// The comments and blank lines before it.
+    leading: Vec<RawLine>,
+}
+
 impl Parser {
     fn run(mut self, src: &str) -> (Document, Vec<ParseWarning>) {
         let (bom, src) = match src.strip_prefix('\u{feff}') {
@@ -964,13 +1002,18 @@ impl Parser {
         // a later Format line in the current section overrides its first one
         let mut style_fmt: Option<Vec<StyleField>> = None;
         let mut event_fmt: Option<Vec<EventField>> = None;
+        // the event lines of the events section, read once the section is through
+        // (`finish_events`), and the formats they are in (one, but for a later Format line)
+        let mut jobs: Vec<EventJob<'_>> = Vec::new();
+        let mut formats: Vec<Vec<EventField>> = Vec::new();
         // inside the data of a `[Fonts]`/`[Graphics]` entry, where a line can look like a
         // section header (Aegisub's `ParseAttachmentLine`)
         let mut in_attachment = false;
 
         for (lineno0, (text, ending)) in lines.iter().enumerate() {
             let lineno = lineno0 + 1;
-            let raw = RawLine::new(*text, *ending);
+            // a copy of the line, made only where the line is kept as it is
+            let raw = || RawLine::new(*text, *ending);
             let trimmed = text.trim();
 
             if in_attachment {
@@ -980,7 +1023,7 @@ impl Parser {
                 {
                     // a line shorter than a full one is the entry's last
                     in_attachment = text.len() == crate::attachments::DATA_LINE_LEN;
-                    l.push(raw);
+                    l.push(raw());
                     continue;
                 }
                 in_attachment = false;
@@ -989,6 +1032,7 @@ impl Parser {
             // Section header?
             if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
                 // flush pending to current section trailer
+                self.finish_events(&mut doc, &cur, &mut jobs, &formats);
                 self.flush_pending(&mut doc, &cur, &mut pending);
                 (style_fmt, event_fmt) = (None, None);
                 let (mut kind, ver) = SectionKind::from_header(trimmed);
@@ -1038,7 +1082,7 @@ impl Parser {
                 }
                 doc.sections.push(Arc::new(Section {
                     kind,
-                    header: raw,
+                    header: raw(),
                     body,
                 }));
                 cur = Cur::Section(doc.sections.len() - 1);
@@ -1047,23 +1091,22 @@ impl Parser {
 
             let si = match cur {
                 Cur::None => {
-                    doc.preamble.push(raw);
+                    doc.preamble.push(raw());
                     continue;
                 }
                 Cur::Section(i) => i,
             };
 
             // Script type hint from [Script Info] before any styles section.
-            let next_id = &mut doc.next_id;
             let kind = doc.sections[si].kind;
             match &mut Arc::make_mut(&mut doc.sections[si]).body {
                 SectionBody::Raw(l) => {
                     in_attachment = crate::attachments::starts_entry(text, kind);
-                    l.push(raw)
+                    l.push(raw())
                 }
                 SectionBody::Info(sec) => {
                     if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with("!:") {
-                        pending.push(raw);
+                        pending.push(raw());
                         continue;
                     }
                     match split_key(text) {
@@ -1085,17 +1128,17 @@ impl Parser {
                                 ending: *ending,
                             });
                         }
-                        None => pending.push(raw),
+                        None => pending.push(raw()),
                     }
                 }
                 SectionBody::Styles(sec) => {
                     if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with("!:") {
-                        pending.push(raw);
+                        pending.push(raw());
                         continue;
                     }
                     let Some((key, p)) = split_key(text) else {
                         self.warn(lineno, "unparseable line in styles section");
-                        pending.push(raw);
+                        pending.push(raw());
                         continue;
                     };
                     let key_l = key.trim().to_ascii_lowercase();
@@ -1113,7 +1156,7 @@ impl Parser {
                             // A later Format line: keep verbatim; the writer
                             // re-detects it to keep field order consistent.
                             style_fmt = Some(fields);
-                            pending.push(raw);
+                            pending.push(raw());
                         }
                     } else if key_l == "style" {
                         let default;
@@ -1144,24 +1187,24 @@ impl Parser {
                             lineno,
                             format!("unknown line type '{}' in styles section", key.trim()),
                         );
-                        pending.push(raw);
+                        pending.push(raw());
                     }
                 }
                 SectionBody::Events(sec) => {
                     if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with("!:") {
-                        pending.push(raw);
+                        pending.push(raw());
                         continue;
                     }
                     let Some((key, p)) = split_key(text) else {
                         self.warn(lineno, "unparseable line in events section");
-                        pending.push(raw);
+                        pending.push(raw());
                         continue;
                     };
                     let key_t = key.trim();
                     if key_t.eq_ignore_ascii_case("format") {
                         let fields: Vec<EventField> =
                             text[p..].split(',').map(EventField::from_name).collect();
-                        if sec.format.is_none() && sec.entries.is_empty() {
+                        if sec.format.is_none() && sec.entries.is_empty() && jobs.is_empty() {
                             sec.pre_format = std::mem::take(&mut pending);
                             sec.format = Some(FormatLine {
                                 fields,
@@ -1170,7 +1213,7 @@ impl Parser {
                             });
                         } else {
                             event_fmt = Some(fields);
-                            pending.push(raw);
+                            pending.push(raw());
                         }
                     } else if let Some(kind) = EventKind::from_key(key_t) {
                         let default;
@@ -1183,38 +1226,91 @@ impl Parser {
                                 &default
                             }
                         };
-                        let (fields, complete) = split_fields(&text[p..], fmt.len());
-                        if !complete {
-                            self.warn(lineno, "event line has fewer fields than Format");
+                        if formats.last().is_none_or(|f| f.as_slice() != fmt) {
+                            formats.push(fmt.to_vec());
                         }
-                        let mut event = Event {
-                            kind,
-                            ..Default::default()
-                        };
-                        for (f, v) in fmt.iter().zip(fields) {
-                            event.set_field(f, v);
-                        }
-                        let id = *next_id;
-                        *next_id += 1;
-                        sec.entries.push(Arc::new(EventEntry {
-                            id,
-                            leading: std::mem::take(&mut pending),
-                            event,
-                            orig: Some((*text).into()),
+                        jobs.push(EventJob {
+                            lineno,
+                            text,
+                            fields: p,
                             ending: *ending,
-                        }));
+                            kind,
+                            format: formats.len() - 1,
+                            leading: std::mem::take(&mut pending),
+                        });
                     } else {
                         self.warn(
                             lineno,
                             format!("unknown line type '{key_t}' in events section"),
                         );
-                        pending.push(raw);
+                        pending.push(raw());
                     }
                 }
             }
         }
+        self.finish_events(&mut doc, &cur, &mut jobs, &formats);
         self.flush_pending(&mut doc, &cur, &mut pending);
+        // the event lines' warnings came when their section was through: by line again
+        self.warnings.sort_by_key(|w| w.line);
         (doc, self.warnings)
+    }
+
+    /// Reads the event lines the loop put off (`jobs`) into the events section `cur`, the
+    /// lines split over the machine's cores when there are enough of them: a line's fields are
+    /// its own business, and a heavily typeset script is all event lines (155 MB of them
+    /// take a third of the time this way).
+    fn finish_events(
+        &mut self,
+        doc: &mut Document,
+        cur: &Cur,
+        jobs: &mut Vec<EventJob<'_>>,
+        formats: &[Vec<EventField>],
+    ) {
+        let Cur::Section(i) = *cur else { return };
+        if jobs.is_empty() {
+            return;
+        }
+        let first_id = doc.next_id;
+        doc.next_id += jobs.len() as EventId;
+        let read = crate::par::map_chunks_mut(jobs, EVENTS_PER_THREAD, |first, jobs| {
+            let mut short = Vec::new();
+            let entries: Vec<Arc<EventEntry>> = jobs
+                .iter_mut()
+                .enumerate()
+                .map(|(k, job)| {
+                    let fmt = &formats[job.format];
+                    let (fields, complete) = split_fields(&job.text[job.fields..], fmt.len());
+                    if !complete {
+                        short.push(job.lineno);
+                    }
+                    let mut event = Event {
+                        kind: job.kind,
+                        ..Default::default()
+                    };
+                    for (f, v) in fmt.iter().zip(fields) {
+                        event.set_field(f, v);
+                    }
+                    Arc::new(EventEntry {
+                        id: first_id + (first + k) as EventId,
+                        leading: std::mem::take(&mut job.leading),
+                        event,
+                        orig: Some(job.text.into()),
+                        ending: job.ending,
+                    })
+                })
+                .collect();
+            (entries, short)
+        });
+        jobs.clear();
+        let SectionBody::Events(sec) = &mut Arc::make_mut(&mut doc.sections[i]).body else {
+            return;
+        };
+        for (entries, short) in read {
+            sec.entries.extend(entries);
+            for line in short {
+                self.warn(line, "event line has fewer fields than Format");
+            }
+        }
     }
 
     fn flush_pending(&mut self, doc: &mut Document, cur: &Cur, pending: &mut Vec<RawLine>) {
@@ -1251,6 +1347,12 @@ impl Parser {
             message: msg.into(),
         });
     }
+}
+
+/// Whether a line kept as it is among the styles or the events is a `Format:` line, which
+/// the lines after it are then in.
+pub fn is_format_line(l: &RawLine) -> bool {
+    raw_format_line(l).is_some()
 }
 
 /// Detect a `Format:` line among raw lines (used for mid-section format changes).
@@ -1438,39 +1540,45 @@ impl Writer {
     }
 
     fn event_entry(&mut self, e: &EventEntry, fmt: &[EventField]) {
-        let ev = &e.event;
-        // the source line split once: (prefix "Dialogue: ", same kind, fields)
-        let orig = e.orig.as_deref().and_then(|o| {
-            let (k, p) = split_key(o)?;
-            let same_kind = EventKind::from_key(k) == Some(ev.kind);
-            Some((o, &o[..p], same_kind, split_fields(&o[p..], fmt.len()).0))
-        });
-        if let Some((o, _, true, fields)) = &orig
-            && fmt.iter().zip(fields).all(|(f, v)| ev.field_matches(f, v))
-        {
-            self.line(o, e.ending);
-            return;
-        }
-        let mut s = String::with_capacity(64 + ev.text.len());
-        match &orig {
-            Some((_, prefix, true, _)) => s.push_str(prefix),
-            _ => {
-                s.push_str(ev.kind.key());
-                s.push_str(": ");
-            }
-        }
-        for (i, f) in fmt.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
-            }
-            match orig.as_ref().and_then(|(_, _, _, fields)| fields.get(i)) {
-                // an unchanged field keeps its original spelling
-                Some(old) if ev.field_matches(f, old) => s.push_str(old),
-                _ => s.push_str(&ev.get_field(f)),
-            }
-        }
-        self.line(&s, e.ending);
+        self.line(&event_line(e, fmt), e.ending);
     }
+}
+
+/// The line an event is written as under the events' format `fmt`, without its line ending:
+/// the source line when no field of it changed, else its fields with the unchanged ones as
+/// the source spelled them.
+pub fn event_line<'a>(e: &'a EventEntry, fmt: &[EventField]) -> Cow<'a, str> {
+    let ev = &e.event;
+    // the source line split once: (prefix "Dialogue: ", same kind, fields)
+    let orig = e.orig.as_deref().and_then(|o| {
+        let (k, p) = split_key(o)?;
+        let same_kind = EventKind::from_key(k) == Some(ev.kind);
+        Some((o, &o[..p], same_kind, split_fields(&o[p..], fmt.len()).0))
+    });
+    if let Some((o, _, true, fields)) = &orig
+        && fmt.iter().zip(fields).all(|(f, v)| ev.field_matches(f, v))
+    {
+        return Cow::Borrowed(o);
+    }
+    let mut s = String::with_capacity(64 + ev.text.len());
+    match &orig {
+        Some((_, prefix, true, _)) => s.push_str(prefix),
+        _ => {
+            s.push_str(ev.kind.key());
+            s.push_str(": ");
+        }
+    }
+    for (i, f) in fmt.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        match orig.as_ref().and_then(|(_, _, _, fields)| fields.get(i)) {
+            // an unchanged field keeps its original spelling
+            Some(old) if ev.field_matches(f, old) => s.push_str(old),
+            _ => s.push_str(&ev.get_field(f)),
+        }
+    }
+    Cow::Owned(s)
 }
 
 fn parse_style_line(line: &str, fmt: &[StyleField], version: AssVersion) -> Option<Style> {
@@ -1486,6 +1594,96 @@ fn parse_style_line(line: &str, fmt: &[StyleField], version: AssVersion) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A script long enough for its event lines to be read on several threads comes out as one
+    /// read on a single thread does: the same lines in the same order with ids in step, the
+    /// comments between them where they were, a later Format line obeyed from its line on, and
+    /// the warnings by line.
+    #[test]
+    fn many_event_lines_read_as_few_do() {
+        let format =
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
+        // what repeats: plain lines, a comment before one, a line short of fields, a line of no
+        // known kind, a blank line
+        let block = |k: usize| {
+            format!(
+                "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{{\\pos({k},2)}}line {k}, with a comma\r\n\
+                 ; note {k}\r\n\
+                 Comment: 1,0:00:02.00,0:00:03.00,Alt,actor,1,2,3,fx,{{=7}}c{k}\r\n\
+                 Dialogue: 0,0:00:03.00\r\n\
+                 Nonsense: {k}\r\n\
+                 \r\n"
+            )
+        };
+        let script = |blocks: usize| {
+            let mut s =
+                format!("[Script Info]\r\nScriptType: v4.00+\r\n\r\n[Events]\r\n{format}\r\n");
+            for k in 0..blocks {
+                s += &block(k);
+                if k == blocks / 2 {
+                    // from here on the text comes first
+                    s += "Format: Text, Start, End, Style\r\nDialogue: swapped,0:00:09.00,0:00:10.00,Alt\r\n";
+                }
+            }
+            s + "; the end\r\n\r\n[Aegisub Extradata]\r\nData: 7,k,ev\r\n"
+        };
+        let blocks = EVENTS_PER_THREAD; // three event lines each: several threads' worth
+        let src = script(blocks);
+        let (d, warnings) = Document::parse_with_warnings(&src);
+        assert_eq!(d.to_ass_string(), src);
+        let events = d.events();
+        assert_eq!(events.len(), 3 * blocks + 1);
+        assert!(events.windows(2).all(|w| w[1].id == w[0].id + 1));
+        // each block as a script of that block alone reads it
+        let mut at = 0;
+        for k in [0, 1, blocks / 2, blocks / 2 + 1, blocks - 1] {
+            let alone = Document::parse(&format!("[Events]\r\n{format}\r\n{}", block(k)));
+            let first = 3 * k + usize::from(k > blocks / 2);
+            assert!(first >= at);
+            at = first;
+            for (n, one) in alone.events().iter().enumerate() {
+                let read = &events[first + n];
+                // the block's first line has what the block before ended with before it
+                if n > 0 {
+                    assert_eq!(read.leading, one.leading, "block {k}, line {n}");
+                }
+                if k <= blocks / 2 {
+                    assert_eq!(read.event, one.event, "block {k}, line {n}");
+                } else {
+                    // after the later Format line the first field is the text
+                    assert_eq!(read.event.kind, one.event.kind);
+                    assert_eq!(read.event.text, ["0", "1", "0"][n], "block {k}, line {n}");
+                }
+            }
+        }
+        let swapped = &events[3 * (blocks / 2) + 3].event;
+        assert_eq!(
+            (swapped.text.as_str(), swapped.style.as_str()),
+            ("swapped", "Alt")
+        );
+        assert_eq!(events[1].event.extradata, [7]);
+        let before = |e: &EventEntry| {
+            e.leading
+                .iter()
+                .map(|l| l.text.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(before(&events[3]), ["Nonsense: 0", ""]);
+        assert_eq!(
+            before(&events[3 * (blocks / 2) + 3]).last().unwrap(),
+            "Format: Text, Start, End, Style"
+        );
+        // the warnings: by line, a short line and an unknown kind per block, as a short script has
+        assert!(warnings.windows(2).all(|w| w[0].line <= w[1].line));
+        let (_, few) = Document::parse_with_warnings(&script(2));
+        let count =
+            |w: &[ParseWarning], what: &str| w.iter().filter(|w| w.message.contains(what)).count();
+        for (what, per_block) in [("fewer fields", 1), ("unknown line type", 1)] {
+            assert_eq!(count(&few, what), 2 * per_block, "{what}: {few:?}");
+            assert!(count(&warnings, what) >= blocks * per_block, "{what}");
+        }
+        assert_eq!(warnings[0], few[0]);
+    }
 
     /// A line's extradata ids are read off its text and written back before it; a line nothing
     /// changed is written as the file had it.

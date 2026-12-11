@@ -1219,7 +1219,9 @@ void VideoBox::request() {
 
 // Aegisub's export strategy: right after an edit libass gets only the lines of
 // the shown frame (cheap for long scripts); the whole script once another frame
-// is wanted, since edits and seeks tend to come in runs.
+// is wanted, since edits and seeks tend to come in runs. A renderer that still
+// holds the whole script of before the edit brings it up to date by the changed
+// lines instead, for either request (fs-bridge's track.rs).
 void VideoBox::loadScript(bool shownFrameOnly) {
     auto subs = m_tab->s().render_subs(m_tab->hideOriginal(), shownFrameOnly ? time() : -1);
     {

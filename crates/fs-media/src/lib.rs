@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use cxx::UniquePtr;
 use ffi::{ProgressSink, bridge};
 
-pub use bridge::{AudioProps, PlaneLayout, TrackInfo, VideoProps};
+pub use bridge::{AudioProps, FreshEvent, PlaneLayout, TrackInfo, VideoProps};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -806,6 +806,41 @@ impl SubtitleRenderer {
 
     pub fn set_script(&mut self, ass: &str) -> Result<()> {
         Ok(bridge::subs_set_script(self.inner.pin_mut(), ass)?)
+    }
+
+    /// A script drawn in place of [`SubtitleRenderer::set_script`]'s (one frame's lines, right
+    /// after an edit); that one is kept as it is, to be brought up to date by its changed
+    /// lines when it is wanted ([`SubtitleRenderer::replace_events`]).
+    pub fn set_frame_script(&mut self, ass: &str) -> Result<()> {
+        Ok(bridge::subs_set_frame_script(self.inner.pin_mut(), ass)?)
+    }
+
+    /// Back to the script of [`SubtitleRenderer::set_script`].
+    pub fn show_whole(&mut self) {
+        bridge::subs_show_whole(self.inner.pin_mut());
+    }
+
+    /// Whether the events libass read out of [`SubtitleRenderer::set_script`]'s script are
+    /// these, one for one in the order given: when each starts and how long it lasts, in ms.
+    pub fn events_are(&self, starts: &[i64], durations: &[i64]) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|r| bridge::subs_events_are(r, starts, durations))
+    }
+
+    /// The events at the places `at` (ascending) become `fresh`, whose lines are in `text`;
+    /// the rest of the script stays as libass read it. False, with nothing changed, when it
+    /// will not have one of the lines.
+    pub fn replace_events(&mut self, at: &[i32], fresh: &[FreshEvent], text: &[u8]) -> bool {
+        bridge::subs_replace_events(self.inner.pin_mut(), at, fresh, text).unwrap_or(false)
+    }
+
+    /// The script's events become a new list: its j-th is the event now at the place
+    /// `from[j]`, or, of a negative `from[j]`, the line `fresh[-from[j] - 1]`. An event no
+    /// place names is gone; every line has one place. False, with nothing changed, when the
+    /// list is not such a one or libass will not have one of the lines.
+    pub fn rearrange_events(&mut self, from: &[i32], fresh: &[FreshEvent], text: &[u8]) -> bool {
+        bridge::subs_rearrange_events(self.inner.pin_mut(), from, fresh, text).unwrap_or(false)
     }
 
     /// Composite subtitles at `ms` onto an RGBA8 frame of `width x height`

@@ -1550,6 +1550,8 @@ SubtitleRenderer::SubtitleRenderer() {
 }
 
 SubtitleRenderer::~SubtitleRenderer() {
+    if (frame_)
+        ass_free_track(frame_);
     if (track_)
         ass_free_track(track_);
     if (renderer_)
@@ -1577,14 +1579,144 @@ void SubtitleRenderer::refresh_fonts() {
     boxed_valid_ = false;
 }
 
-void SubtitleRenderer::set_script(std::string_view ass) {
-    boxed_valid_ = false;
-    if (track_)
-        ass_free_track(track_);
-    std::string copy(ass);  // libass wants a mutable buffer
-    track_ = ass_read_memory(lib_, copy.data(), copy.size(), nullptr);
-    if (!track_)
+namespace {
+
+// libass takes a script as a buffer it may write to, which it does only to recode one in
+// another codepage; of a UTF-8 script it makes its own copy first. No second copy is made
+// here: a heavily typeset script is a hundred megabytes.
+ASS_Track *read_script(ASS_Library *lib, std::string_view ass) {
+    ASS_Track *track = ass_read_memory(lib, const_cast<char *>(ass.data()), ass.size(), nullptr);
+    if (!track)
         throw MediaError("libass could not parse the script");
+    return track;
+}
+
+}  // namespace
+
+void SubtitleRenderer::set_script(std::string_view ass) {
+    show_whole();
+    if (track_)
+        ass_free_track(std::exchange(track_, nullptr));
+    track_ = read_script(lib_, ass);
+    // the lines replace_events and rearrange_events add are no stream's blocks, which libass
+    // drops when one's number comes a second time
+    ass_set_check_readorder(track_, 0);
+}
+
+void SubtitleRenderer::set_frame_script(std::string_view ass) {
+    show_whole();
+    frame_ = read_script(lib_, ass);
+}
+
+void SubtitleRenderer::show_whole() {
+    boxed_valid_ = false;
+    if (frame_)
+        ass_free_track(std::exchange(frame_, nullptr));
+}
+
+bool SubtitleRenderer::events_are(std::span<const int64_t> starts, std::span<const int64_t> durations) const {
+    if (!track_ || starts.size() != durations.size() || static_cast<size_t>(track_->n_events) != starts.size())
+        return false;
+    for (int e = 0; e < track_->n_events; ++e) {
+        const ASS_Event &ev = track_->events[e];
+        if (ev.Start != starts[e] || ev.Duration != durations[e] || ev.ReadOrder != e)
+            return false;
+    }
+    return true;
+}
+
+// `lines` as events after the script's own, as libass reads them out of a Matroska stream.
+// False, with the script as it was, when it will not have one of them.
+bool SubtitleRenderer::append(std::span<const SubtitleLine> lines) {
+    const int before = track_->n_events;
+    for (const SubtitleLine &line : lines) {
+        const int n = track_->n_events;
+        if (line.chunk.size() <= static_cast<size_t>(INT_MAX))
+            ass_process_chunk(track_, line.chunk.data(), static_cast<int>(line.chunk.size()), line.start_ms,
+                              line.duration_ms);
+        if (track_->n_events == n + 1)
+            continue;
+        for (int e = before; e < track_->n_events; ++e)
+            ass_free_event(track_, e);
+        track_->n_events = before;
+        return false;
+    }
+    return true;
+}
+
+// libass keeps where it put an event among the others (ASS_Event::render_priv) for as long as
+// the track lives. A script whose lines changed is drawn as one read anew is, with no such
+// memory of the lines that were there. The memory is libass's to free, which its
+// ass_free_event does along with the event's strings: those are kept out of its sight.
+void SubtitleRenderer::forget_placement() {
+    for (int e = 0; e < track_->n_events; ++e) {
+        ASS_Event &ev = track_->events[e];
+        if (!ev.render_priv)
+            continue;
+        const ASS_Event kept = ev;
+        ev.Name = ev.Effect = ev.Text = nullptr;
+        ass_free_event(track_, e);
+        ev = kept;
+        ev.render_priv = nullptr;
+    }
+}
+
+bool SubtitleRenderer::replace_events(std::span<const int32_t> at, std::span<const SubtitleLine> lines) {
+    if (!track_ || at.size() != lines.size())
+        return false;
+    const int n = track_->n_events;
+    for (size_t k = 0; k < at.size(); ++k) {
+        if (at[k] < 0 || at[k] >= n || (k > 0 && at[k] <= at[k - 1]))
+            return false;
+    }
+    if (!append(lines))
+        return false;
+    // each new event into the place of the one it replaces, whose strings are freed
+    for (size_t k = 0; k < at.size(); ++k) {
+        ass_free_event(track_, at[k]);
+        ASS_Event &ev = track_->events[at[k]];
+        ev = track_->events[static_cast<size_t>(n) + k];
+        ev.ReadOrder = at[k];
+    }
+    track_->n_events = n;
+    forget_placement();
+    boxed_valid_ = false;
+    return true;
+}
+
+bool SubtitleRenderer::rearrange_events(std::span<const int32_t> from, std::span<const SubtitleLine> lines) {
+    if (!track_ || from.size() > static_cast<size_t>(INT_MAX))
+        return false;
+    const int n = track_->n_events;
+    // every event at one place at most, every line at exactly one
+    std::vector<char> kept(static_cast<size_t>(n), 0), placed(lines.size(), 0);
+    size_t fresh = 0;
+    for (const int32_t f : from) {
+        const size_t i = f >= 0 ? static_cast<size_t>(f) : static_cast<size_t>(-(static_cast<int64_t>(f) + 1));
+        std::vector<char> &seen = f >= 0 ? kept : placed;
+        if (i >= seen.size() || std::exchange(seen[i], 1))
+            return false;
+        fresh += f < 0;
+    }
+    if (fresh != lines.size() || !append(lines))
+        return false;
+    // the events are plain values in libass's own array, which holds all of the old ones and the
+    // new: they are put in order through a copy, and the array is never allocated here
+    std::vector<ASS_Event> next(from.size());
+    for (size_t j = 0; j < from.size(); ++j) {
+        const int32_t f = from[j];
+        next[j] = track_->events[f >= 0 ? static_cast<size_t>(f) : static_cast<size_t>(n) + static_cast<size_t>(-(static_cast<int64_t>(f) + 1))];
+        next[j].ReadOrder = static_cast<int>(j);
+    }
+    for (int e = 0; e < n; ++e) {
+        if (!kept[static_cast<size_t>(e)])
+            ass_free_event(track_, e);
+    }
+    std::ranges::copy(next, track_->events);
+    track_->n_events = static_cast<int>(next.size());
+    forget_placement();
+    boxed_valid_ = false;
+    return true;
 }
 
 namespace {
@@ -1639,13 +1771,13 @@ bool SubtitleRenderer::draw(int64_t ms, int width, int height, int video_w, int 
         throw MediaError("subtitle buffer too small");
     if constexpr (Premul)
         std::ranges::fill(rgba, uint8_t{0});
-    if (!track_ || width <= 0 || height <= 0)
+    if (!shown() || width <= 0 || height <= 0)
         return false;
     boxed_valid_ = false;
     ass_set_frame_size(renderer_, width, height);
     ass_set_storage_size(renderer_, video_w > 0 ? video_w : width, video_h > 0 ? video_h : height);
     int changed = 0;
-    return paint<Premul>(ass_render_frame(renderer_, track_, ms, &changed), 0, 0, width, height, rgba.data());
+    return paint<Premul>(ass_render_frame(renderer_, shown(), ms, &changed), 0, 0, width, height, rgba.data());
 }
 
 int SubtitleRenderer::overlay_box(int64_t ms, int width, int height, int video_w, int video_h,
@@ -1653,14 +1785,14 @@ int SubtitleRenderer::overlay_box(int64_t ms, int width, int height, int video_w
     if (width <= 0 || height <= 0 || box.size() < 4 || rgba_premul.size() < static_cast<size_t>(width) * height * 4)
         throw MediaError("subtitle buffer too small");
     const std::array<int, 4> sizes{width, height, video_w, video_h};
-    const bool was = std::exchange(boxed_valid_, track_ != nullptr) && sizes == boxed_;
+    const bool was = std::exchange(boxed_valid_, shown() != nullptr) && sizes == boxed_;
     boxed_ = sizes;
-    if (!track_)
+    if (!shown())
         return 0;
     ass_set_frame_size(renderer_, width, height);
     ass_set_storage_size(renderer_, video_w > 0 ? video_w : width, video_h > 0 ? video_h : height);
     int changed = 0;
-    const ASS_Image *images = ass_render_frame(renderer_, track_, ms, &changed);
+    const ASS_Image *images = ass_render_frame(renderer_, shown(), ms, &changed);
     if (was && !changed)
         return 2;
     int l = INT_MAX, t = INT_MAX, r = INT_MIN, b = INT_MIN;
@@ -1701,7 +1833,7 @@ bool SubtitleRenderer::overlay(int64_t ms, int width, int height, int video_w, i
 }
 
 bool SubtitleRenderer::bounds(int64_t ms, int width, int height, std::span<int32_t> box) {
-    if (!track_ || width <= 0 || height <= 0 || box.size() < 8)
+    if (!shown() || width <= 0 || height <= 0 || box.size() < 8)
         return false;
     boxed_valid_ = false;
     ass_set_frame_size(renderer_, width, height);
@@ -1709,7 +1841,7 @@ bool SubtitleRenderer::bounds(int64_t ms, int width, int height, std::span<int32
     int changed = 0;
     // [0] text and borders, [1] text alone
     std::array<std::array<int, 4>, 2> b{{{INT_MAX, INT_MAX, INT_MIN, INT_MIN}, {INT_MAX, INT_MAX, INT_MIN, INT_MIN}}};
-    for (ASS_Image *img = ass_render_frame(renderer_, track_, ms, &changed); img; img = img->next) {
+    for (ASS_Image *img = ass_render_frame(renderer_, shown(), ms, &changed); img; img = img->next) {
         if (img->type == ASS_Image::IMAGE_TYPE_SHADOW || img->w <= 0 || img->h <= 0)
             continue;
         const bool text = img->type == ASS_Image::IMAGE_TYPE_CHARACTER;

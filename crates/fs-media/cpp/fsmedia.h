@@ -13,6 +13,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -264,6 +265,15 @@ private:
     uint64_t pan_mask_ = 0;
 };
 
+/// A line for a script that is brought up to date by its changed lines: its times, and what
+/// libass's ass_process_chunk reads of it, a Matroska block's text
+/// ("ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text").
+struct SubtitleLine {
+    int64_t start_ms = 0;
+    int64_t duration_ms = 0;
+    std::string_view chunk;
+};
+
 /// libass renderer for one script.
 class SubtitleRenderer {
 public:
@@ -280,7 +290,23 @@ public:
     void refresh_fonts();
     /// Replace the script (UTF-8 ASS text).
     void set_script(std::string_view ass);
-    bool has_script() const { return track_ != nullptr; }
+    bool has_script() const { return shown() != nullptr; }
+    /// A script drawn in place of set_script's (one frame's lines, right after an edit); that
+    /// one is kept as it is, to be brought up to date by its changed lines when it is wanted.
+    void set_frame_script(std::string_view ass);
+    /// Back to the script of set_script.
+    void show_whole();
+    /// Whether set_script's events are these, one for one in the order given: when each starts
+    /// and how long it lasts, in ms.
+    bool events_are(std::span<const int64_t> starts, std::span<const int64_t> durations) const;
+    /// The events at the places `at` (ascending) become `lines`; the rest of the script stays as
+    /// it was read. False, with nothing changed, when libass will not have one of the lines.
+    bool replace_events(std::span<const int32_t> at, std::span<const SubtitleLine> lines);
+    /// The script's events become a new list: its j-th is the event now at the place `from[j]`,
+    /// or, of a negative `from[j]`, the line `lines[-from[j] - 1]`. An event no place names is
+    /// gone; every line has one place. False, with nothing changed, when the list is not such
+    /// a one or libass will not have one of the lines.
+    bool rearrange_events(std::span<const int32_t> from, std::span<const SubtitleLine> lines);
 
     /// Render the subtitles at `ms` for a `width x height` frame of a video
     /// whose native size is `video_w x video_h`, compositing onto `rgba`
@@ -308,7 +334,12 @@ private:
     bool draw(int64_t ms, int width, int height, int video_w, int video_h, std::span<uint8_t> rgba);
     ass_library *lib_ = nullptr;
     ass_renderer *renderer_ = nullptr;
+    /// What is drawn: the frame's script while there is one.
+    ass_track *shown() const { return frame_ ? frame_ : track_; }
+    bool append(std::span<const SubtitleLine> lines);
+    void forget_placement();
     ass_track *track_ = nullptr;
+    ass_track *frame_ = nullptr; // set_frame_script's
     std::string default_family_ = "Arial";
     // the sizes of the last overlay_box, while libass's "no change" still speaks of what it drew
     std::array<int, 4> boxed_{};

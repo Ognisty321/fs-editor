@@ -506,6 +506,7 @@ name = "fs-core"
 version = "0.1.3"
 dependencies = [
  "fontdb",
+ "memchr",
  "regex",
  "ttf-parser",
 ]

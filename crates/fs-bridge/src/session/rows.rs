@@ -8,7 +8,7 @@ use fs_core::model::{AssVersion, EventField};
 use fs_core::ops;
 use fs_core::tags;
 use fs_core::tlmode;
-use fs_core::{Document, Event, EventEntry, EventId, Time};
+use fs_core::{Document, Event, EventEntry, Time};
 
 use super::{Session, event_hash, sync_originals};
 use crate::ffi::{ColumnInfo, ComparePair, Row, RowSpan};
@@ -145,10 +145,9 @@ impl Session {
         let ev = &entry.event;
         let (markers, actor) = tlmode::split_actor(&ev.actor);
         let hash = event_hash(ev);
-        let same = |m: &HashMap<EventId, u64>| m.get(&entry.id) == Some(&hash);
-        let state = if same(&self.loaded) {
+        let state = if self.loaded.has(entry.id, hash) {
             0
-        } else if same(&self.saved) {
+        } else if self.saved.has(entry.id, hash) {
             2
         } else {
             1

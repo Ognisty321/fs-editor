@@ -4,6 +4,8 @@
 //! (`chardetng`, with a Polish/Central-European bias since that's where most
 //! legacy-encoded subtitles that reach this editor come from).
 
+use std::borrow::Cow;
+
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,11 +16,23 @@ pub struct Decoded {
 
 /// Detect the encoding of `bytes` without decoding.
 pub fn detect(bytes: &[u8]) -> Decoded {
+    detect_text(bytes).0
+}
+
+/// [`detect`], and the text itself when the bytes are UTF-8 from end to end with no BOM:
+/// finding that out is reading all of them, which a script of a hundred megabytes is not put
+/// through twice.
+fn detect_text(bytes: &[u8]) -> (Decoded, Option<&str>) {
+    let found = |encoding| Decoded {
+        encoding,
+        bom: false,
+    };
     if let Some((enc, _)) = Encoding::for_bom(bytes) {
-        return Decoded {
+        let with_bom = Decoded {
             encoding: enc,
             bom: true,
         };
+        return (with_bom, None);
     }
     // UTF-16 without BOM: lots of zero bytes in alternating positions.
     if bytes.len() >= 4 {
@@ -30,44 +44,31 @@ pub fn detect(bytes: &[u8]) -> Decoded {
             }
         }
         if odd0 > n / 8 && even0 * 8 <= odd0 / 8 {
-            return Decoded {
-                encoding: UTF_16LE,
-                bom: false,
-            };
+            return (found(UTF_16LE), None);
         }
         if even0 > n / 8 && odd0 * 8 <= even0 / 8 {
-            return Decoded {
-                encoding: UTF_16BE,
-                bom: false,
-            };
+            return (found(UTF_16BE), None);
         }
     }
-    if std::str::from_utf8(bytes).is_ok() || valid_utf8_but_truncated(bytes) {
-        return Decoded {
-            encoding: UTF_8,
-            bom: false,
-        };
+    match std::str::from_utf8(bytes) {
+        Ok(text) => return (found(UTF_8), Some(text)),
+        // UTF-8 that is only invalid because the final multi-byte sequence was cut
+        Err(e) if e.error_len().is_none() && bytes.len() - e.valid_up_to() < 4 => {
+            return (found(UTF_8), None);
+        }
+        Err(_) => {}
     }
     let mut det = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     det.feed(bytes, true);
-    Decoded {
-        encoding: det.guess(Some(b"pl"), chardetng::Utf8Detection::Deny),
-        bom: false,
-    }
-}
-
-/// UTF-8 that is only invalid because the final multi-byte sequence was cut.
-fn valid_utf8_but_truncated(bytes: &[u8]) -> bool {
-    match std::str::from_utf8(bytes) {
-        Ok(_) => true,
-        Err(e) => e.error_len().is_none() && bytes.len() - e.valid_up_to() < 4,
-    }
+    let guess = det.guess(Some(b"pl"), chardetng::Utf8Detection::Deny);
+    (found(guess), None)
 }
 
 /// Decode bytes; returns text (BOM removed) and what was detected. When
-/// `forced` is given that encoding is used regardless of detection.
-pub fn decode(bytes: &[u8], forced: Option<&'static Encoding>) -> (String, Decoded) {
-    let det = detect(bytes);
+/// `forced` is given that encoding is used regardless of detection. The text of valid UTF-8
+/// is the bytes themselves, not a copy of them.
+pub fn decode<'a>(bytes: &'a [u8], forced: Option<&'static Encoding>) -> (Cow<'a, str>, Decoded) {
+    let (det, utf8) = detect_text(bytes);
     let det = match forced {
         Some(f) => Decoded {
             encoding: f,
@@ -75,6 +76,9 @@ pub fn decode(bytes: &[u8], forced: Option<&'static Encoding>) -> (String, Decod
         },
         None => det,
     };
+    if let Some(text) = utf8.filter(|_| det.encoding == UTF_8) {
+        return (Cow::Borrowed(text), det);
+    }
     let body = if det.bom {
         let (_, bom_len) = Encoding::for_bom(bytes).unwrap_or((det.encoding, 0));
         &bytes[bom_len..]
@@ -82,7 +86,7 @@ pub fn decode(bytes: &[u8], forced: Option<&'static Encoding>) -> (String, Decod
         bytes
     };
     let (text, _) = det.encoding.decode_without_bom_handling(body);
-    (text.into_owned(), det)
+    (text, det)
 }
 
 /// Whether `encoding` has every character of `text` (else `encode` writes `&#NNNN;`).
@@ -147,6 +151,27 @@ mod tests {
                 assert_eq!(d.bom, bom || enc != UTF_8);
             }
         }
+    }
+
+    /// Valid UTF-8 is not copied, with a BOM or without; a forced encoding still decodes it its
+    /// own way, and a cut last character is replaced as before.
+    #[test]
+    fn utf8_is_borrowed() {
+        let s = "Zażółć gęślą jaźń";
+        for bom in [false, true] {
+            let b = encode(s, UTF_8, bom);
+            for forced in [None, Some(UTF_8)] {
+                let (t, d) = decode(&b, forced);
+                assert!(matches!(t, Cow::Borrowed(_)), "bom={bom}");
+                assert_eq!((&*t, d.encoding, d.bom), (s, UTF_8, bom));
+            }
+        }
+        let b = encode(s, UTF_8, false);
+        let (t, d) = decode(&b, Some(encoding_rs::WINDOWS_1250));
+        assert_eq!(d.encoding, encoding_rs::WINDOWS_1250);
+        assert_ne!(t, s);
+        let (t, d) = decode(&b[..b.len() - 1], None);
+        assert_eq!((&*t, d.encoding), ("Zażółć gęślą jaź\u{fffd}", UTF_8));
     }
 
     #[test]

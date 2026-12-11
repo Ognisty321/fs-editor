@@ -1194,7 +1194,8 @@ fn run_tl(cmd: TlCmd) -> Result<ExitCode> {
             let l = load_default(&file)?;
             let mut d = l.doc.clone();
             tlmode::enable(&mut d);
-            let (t, _) = fs_formats::encoding::decode(&std::fs::read(&text)?, None);
+            let bytes = std::fs::read(&text)?;
+            let (t, _) = fs_formats::encoding::decode(&bytes, None);
             let lines: Vec<&str> = t.lines().map(|x| x.trim_end_matches('\r')).collect();
             let n = tlmode::paste_translation(&mut d, start.saturating_sub(1), &lines);
             eprintln!("filled {n} row(s)");
