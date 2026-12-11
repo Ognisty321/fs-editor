@@ -8,13 +8,13 @@ license.workspace = true
 links = "fs_media_cpp"
 
 [dependencies]
-cxx = "1.0.205"
+cxx = "1.0.206"
 fs-audio = { path = "../fs-audio" }
 fs-core = { path = "../fs-core" }
 thiserror = "2.0.21"
 
 [build-dependencies]
-cxx-build = "1.0.205"
+cxx-build = "1.0.206"
 
 [dev-dependencies]
 fs-formats = { path = "../fs-formats" }

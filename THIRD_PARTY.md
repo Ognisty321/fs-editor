@@ -40,9 +40,9 @@ Versions come from [docs/research/dependencies.md](docs/research/dependencies.md
 | Qt 6.12 | LGPLv3 | dynamically |
 | `qsb` (qtshadertools) | GPLv3 | build time only, not distributed |
 | BestSource R23 | MIT | statically |
-| FFmpeg 9.0 | LGPL-2.1+ | dynamically, without `gpl` and `nonfree` |
+| FFmpeg 9.1 | LGPL-2.1+ | dynamically, without `gpl` and `nonfree` |
 | xxHash | BSD-2-Clause | statically |
-| VapourSynth API headers (`VapourSynth4.h`, `VSScript4.h`, R79) | LGPL-2.1+ | headers only, in `crates/fs-media/cpp/vapoursynth/`; VapourSynth itself is neither linked nor bundled, it is loaded at run time from the user's installation |
+| VapourSynth API headers (`VapourSynth4.h`, `VSScript4.h`, R82) | LGPL-2.1+ | headers only, in `crates/fs-media/cpp/vapoursynth/`; VapourSynth itself is neither linked nor bundled, it is loaded at run time from the user's installation |
 | AviSynth (AviSynth+) | GPL-2+ with an exception for the interface | nothing is bundled: the user's `avisynth.dll` is loaded at run time and called through the C interface, with our own declarations |
 | libp2p (sekrit-twc) | WTFPL | statically |
 | libass 0.17.5 | ISC | statically or dynamically |

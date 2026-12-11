@@ -112,7 +112,7 @@ See [docs/CLI.md](docs/CLI.md) for every command (`info`, `check`, `fonts`, `res
 
 | Tool | Needed for |
 |---|---|
-| Rust 1.99 (installed by `rustup` from [rust-toolchain.toml](rust-toolchain.toml)) | everything |
+| Rust 1.100 (installed by `rustup` from [rust-toolchain.toml](rust-toolchain.toml)) | everything |
 | A C/C++ compiler: MSVC, GCC or Clang | LuaJIT, media and GUI |
 | [vcpkg](https://vcpkg.io) (`VCPKG_ROOT`, or the copy bundled with Visual Studio) | video and audio |
 | Qt 6.8+ with Qt Shader Tools, CMake 3.28+ | GUI |

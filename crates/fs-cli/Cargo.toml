@@ -10,9 +10,9 @@ name = "fsed"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.7", features = ["derive"] }
-encoding_rs = "0.8.42"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+encoding_rs = "0.8.44"
 fs-core = { version = "0.1.0", path = "../fs-core", features = ["fontdb"] }
 fontdb = "0.24.0"
 fs-formats = { version = "0.1.0", path = "../fs-formats" }

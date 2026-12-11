@@ -9,7 +9,7 @@ repository.workspace = true
 
 [dependencies]
 cpal = "=0.18.2"  # 0.19 renames play()/start(); keep 0.18.x
-realfft = "3.5.0"
+realfft = "3.5.1"
 thiserror = "2.0.21"
 
 [lints]

@@ -126,6 +126,9 @@ endif()
 # Runtime: media DLLs and the bundled automation tree beside the exe.
 if(WIN32)
     file(GLOB FS_DEP_DLLS ${FS_DEPS_DIR}/bin/*.dll)
+    # built by vcpkg beside the libraries the program loads, and loaded by nothing here: the HarfBuzz
+    # add-on libraries (subset, gpu, raster, vector), the Brotli encoder and the pkgconf build tool's library
+    list(FILTER FS_DEP_DLLS EXCLUDE REGEX "/(harfbuzz-[a-z]+|brotlienc|pkgconf-[0-9]+)\\.dll$")
     add_custom_command(TARGET fsed POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FS_DEP_DLLS} $<TARGET_FILE_DIR:fsed>
         COMMAND_EXPAND_LISTS)
@@ -150,7 +153,8 @@ endif()
 if(WIN32)
     install(FILES ${FS_DEP_DLLS} DESTINATION bin)
 elseif(NOT APPLE)
-    install(DIRECTORY ${FS_DEPS_DIR}/lib/ DESTINATION lib FILES_MATCHING PATTERN "*.so*")
+    install(DIRECTORY ${FS_DEPS_DIR}/lib/ DESTINATION lib FILES_MATCHING PATTERN "*.so*"
+        PATTERN "libharfbuzz-*" EXCLUDE PATTERN "libbrotlienc*" EXCLUDE PATTERN "libpkgconf*" EXCLUDE)
 endif()
 # shortcut: on macOS the vcpkg dylibs are not copied into the bundle yet; add with the macOS package job.
 qt_generate_deploy_app_script(TARGET fsed OUTPUT_SCRIPT FS_DEPLOY_SCRIPT NO_UNSUPPORTED_PLATFORM_ERROR)

@@ -10,18 +10,18 @@ license.workspace = true
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-cxx = "1.0.205"
+cxx = "1.0.206"
 fs-audio = { path = "../fs-audio" }
 fs-automation = { path = "../fs-automation" }
 fs-core = { path = "../fs-core", features = ["fontdb"] }
 fontdb = "0.24.0"
 fs-formats = { path = "../fs-formats" }
 fs-media = { path = "../fs-media" }
-encoding_rs = "0.8.42"
+encoding_rs = "0.8.44"
 spellbook = "0.4.2"
 
 [build-dependencies]
-cxx-build = "1.0.205"
+cxx-build = "1.0.206"
 
 [lints]
 workspace = true

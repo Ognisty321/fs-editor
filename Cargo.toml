@@ -9,7 +9,7 @@ default-members = ["crates/fs-core", "crates/fs-formats", "crates/fs-cli", "crat
 [workspace.package]
 version = "0.1.2"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "BSD-3-Clause"
 authors = ["FS Editor contributors"]
 repository = "https://github.com/Ognisty321/fs-editor"

@@ -4,6 +4,39 @@ Status: researched on **2026-10-13**. Versions come from the upstream release pa
 
 The project is licensed **BSD-3-Clause**, so the licence column matters. Every C/C++ dependency with a copyleft licence (Qt LGPLv3, FFmpeg LGPL, FriBidi LGPL) must be **linked dynamically** (or relinking must be made possible). The FFmpeg `gpl` / `nonfree` features must stay **off**.
 
+## Update of 2026-12-11
+
+Every dependency was checked again against its upstream (the vcpkg `master` ports tree at commit `ef452ad5f59c10e9b3873bc2dd9654c3dccad365` of 2026-12-10, the crates.io index, the GitHub release pages and `download.qt.io`). The choices of section 0 stand; the versions below are the ones in use now, and the rest of this document is the research of 2026-10-13 as it was.
+
+| Component | 2026-10-13 | Now | Notes |
+|---|---|---|---|
+| vcpkg baseline | `e4563094` (2026-10-10) | `ef452ad5` (2026-12-10) | `vcpkg-configuration.json` |
+| FFmpeg | 9.0.2 | **9.1** | vcpkg |
+| dav1d | 1.5.4 | **1.5.5** | vcpkg |
+| HarfBuzz | 14.5.1 | **15.1.0** | vcpkg (15.2.0 upstream, not in vcpkg yet) |
+| FreeType | 2.14.3 | **2.15.0** | vcpkg |
+| FriBidi | 1.0.17 | **1.0.18** | vcpkg |
+| zlib | 1.3.2 | **1.4** | vcpkg |
+| Brotli | 1.2.0 | **1.2.1** | vcpkg |
+| VapourSynth API headers | R79 | **R82** | API 4.3 and VSScript 4.4 add GPU-resident frames behind `VS_USE_API_43` / `VSSCRIPT_USE_API_44`; the program asks for the default API as before |
+| Rust toolchain | 1.99.0 | **1.100.1** | `rust-toolchain.toml` |
+| mlua / mlua-sys / luajit-src | 0.12.2 / 0.13.0 / 210.7.4+c6ffc14 | **0.12.3 / 0.14.0 / 210.7.5+63c8f1a** | LuaJIT 2.1 of November 2026 |
+| cxx, cxx-build, cxxbridge-cmd | 1.0.205 | **1.0.206** | |
+| roxmltree | 0.20.0 | **0.21.2** | |
+| windows-sys | 0.61.2 | **0.101.0** | |
+| icu_casemap | 2.3.0 | **2.4.0** | |
+| realfft | 3.5.0 | **3.5.1** | |
+| clap | 4.6.7 | **4.6.10** | |
+| regex | 1.13.1 | **1.13.2** | |
+| encoding_rs | 0.8.42 | **0.8.44** | |
+| anyhow | 1.0.104 | **1.0.105** | |
+| cc | 1.8.0 | **1.13.0** | |
+| libc | 0.2.190 | **0.2.191** | |
+
+Unchanged because they are the newest there is: Qt 6.12 (CI installs the latest 6.12 patch, 6.12.1 now), BestSource R23, libass 0.17.5, libpng 1.6.59, xxHash 0.8.4, Corrosion v0.6.1, LPeg 1.1.0, cpal 0.18.2, spellbook 0.4.2, fontdb 0.24.0, ttf-parser 0.25.1, pcre2-sys 0.2.10, chardetng 1.0.0, thiserror 2.0.21, tempfile 3.27.0, and the GitHub actions (checkout v7, cache v6, upload-artifact v7, download-artifact v8, install-qt-action v4, rust-cache v2). aqtinstall is still 3.3.0 on PyPI, so the pinned git commit stays.
+
+Held back on purpose: **MoonScript stays at 0.7.0**. Version 0.8.0 (2026-10-22) replaces the LPeg parser with a new one; Aegisub itself ships 0.5.0, and 0.7.0 is the last release with the parser the existing `.moon` automation scripts were written against. A new parser is taken only after the Aegisub and DependencyControl scripts are shown to compile to the same Lua with it.
+
 ---
 
 ## 0. Summary tables
