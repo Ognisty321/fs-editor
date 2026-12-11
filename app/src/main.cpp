@@ -37,6 +37,8 @@
 #include <QTimer>
 #include <QToolTip>
 #include <QPainter>
+#include <QProxyStyle>
+#include <QStyleOptionSlider>
 #include <QTranslator>
 #include <QUrl>
 #include <QWheelEvent>
@@ -176,6 +178,29 @@ static LONG WINAPI crashHandler(EXCEPTION_POINTERS *ep) {
 // A panic on the GUI thread: the bridge aborts the process right after.
 // Aegisub's OnExceptionInMainLoop: an exception out of an event handler (a bridge error a slot
 // missed) writes the autosaves and says so, and the app goes on instead of ending
+// The program's widget style: the platform's, with scroll bars that keep their width. The Windows 11
+// style draws a scroll bar as a two-pixel line and gives it its full width and its arrows only while
+// the pointer is over it; here it is drawn that way all the time. Other styles are left as they are.
+class ProgramStyle final : public QProxyStyle {
+public:
+    void drawComplexControl(ComplexControl cc, const QStyleOptionComplex *opt, QPainter *p,
+                            const QWidget *w) const override {
+        const auto *bar = cc == CC_ScrollBar ? qstyleoption_cast<const QStyleOptionSlider *>(opt) : nullptr;
+        if (!bar || (bar->state & State_MouseOver) || !narrowsScrollBars())
+            return QProxyStyle::drawComplexControl(cc, opt, p, w);
+        QStyleOptionSlider o = *bar;
+        o.state |= State_MouseOver;
+        QProxyStyle::drawComplexControl(cc, &o, p, w);
+    }
+
+private:
+    bool narrowsScrollBars() const {
+        if (m_narrows < 0) m_narrows = baseStyle()->name().compare(QLatin1String("windows11"), Qt::CaseInsensitive) == 0;
+        return m_narrows > 0;
+    }
+    mutable int m_narrows = -1; // not asked yet: the base style exists only once the application does
+};
+
 class App final : public QApplication {
 public:
     using QApplication::QApplication;
@@ -283,6 +308,7 @@ int main(int argc, char **argv) {
     if (qt.load(locale, "qtbase", "_", ":/i18n") ||
         qt.load(locale, "qtbase", "_", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
         app.installTranslator(&qt);
+    QApplication::setStyle(new ProgramStyle); // before the palette: a new style resets it
     theme::apply(theme::current(), false); // its window palette
     // Kainote's program font, when one is set
     if (const QVariant f = QSettings().value("main/programFont"); f.isValid()) QApplication::setFont(f.value<QFont>());
