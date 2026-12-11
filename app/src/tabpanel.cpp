@@ -334,12 +334,7 @@ bool TabPanel::openEmbedded(const QString &video, int index) {
         m_main->error(read->error);
         return false;
     }
-    try {
-        s().open_embedded_subs(**read->subs, fs::Utf8(video));
-    } catch (const rust::Error &e) {
-        m_main->error(QString::fromUtf8(e.what()));
-        return false;
-    }
+    s().open_embedded_subs(**read->subs); // read and parsed there: the lines only change hands
     m_embedded = {video, index};
     importStyles(false);
     m_sel.clear();

@@ -157,11 +157,14 @@ impl Backup {
     }
 }
 
-/// A subtitle stream read out of a video file: the part of opening it that can take long (a file
-/// with no index of the stream is read whole), so it is done away from the session and its thread.
+/// A subtitle stream read out of a video file and parsed: the parts of opening it that can take
+/// long (a file with no index of the stream is read whole, and a heavily typeset script is a
+/// hundred megabytes of lines to parse and hash), so they are done away from the session and
+/// its thread.
 pub struct EmbeddedSubs {
-    text: String,
-    ext: &'static str,
+    loaded: fs_formats::Loaded,
+    /// The lines' hashes, as [`events_by_id`] gives them.
+    hashes: HashMap<EventId, u64>,
 }
 
 impl EmbeddedSubs {
@@ -172,9 +175,14 @@ impl EmbeddedSubs {
         progress: impl FnMut(i64, i64) -> bool,
     ) -> Result<Self, String> {
         let how = fs_media::SubtitleRead::Auto;
-        fs_media::extract_subtitles_with(Path::new(video), index, how, progress)
-            .map(|(text, ext)| Self { text, ext })
-            .map_err(|e| format!("{video}: {e}"))
+        let (text, ext) = fs_media::extract_subtitles_with(Path::new(video), index, how, progress)
+            .map_err(|e| format!("{video}: {e}"))?;
+        let mut loaded =
+            fs_formats::load_bytes(text.as_bytes(), Some(ext), &LoadOptions::default())
+                .map_err(|e| format!("{video}: {e}"))?;
+        loaded.format = Format::Ass;
+        let hashes = events_by_id(&loaded.doc);
+        Ok(Self { loaded, hashes })
     }
 }
 
@@ -348,34 +356,44 @@ impl Session {
     /// Subtitle stream `index` of a video file, as an unsaved ASS script.
     pub fn open_embedded(&mut self, video: &str, index: i32) -> Result<(), String> {
         let subs = EmbeddedSubs::read(video, index, |_, _| true)?;
-        self.open_embedded_subs(&subs, video)
-    }
-
-    /// The stream [`EmbeddedSubs::read`] took out of `video`, as an unsaved ASS script.
-    pub fn open_embedded_subs(&mut self, subs: &EmbeddedSubs, video: &str) -> Result<(), String> {
-        let mut l = fs_formats::load_bytes(
-            subs.text.as_bytes(),
-            Some(subs.ext),
-            &LoadOptions::default(),
-        )
-        .map_err(|e| format!("{video}: {e}"))?;
-        l.format = Format::Ass;
-        self.load(l, None);
+        self.open_embedded_subs(&subs);
         Ok(())
     }
 
+    /// The stream [`EmbeddedSubs::read`] took out of a video, as an unsaved ASS script. Its
+    /// lines are shared with `subs`, so this is no work for the thread it runs on.
+    pub fn open_embedded_subs(&mut self, subs: &EmbeddedSubs) {
+        let l = &subs.loaded;
+        let about = (l.format, l.encoding, l.bom);
+        self.load_hashed(l.doc.clone(), about, None, subs.hashes.clone());
+    }
+
     fn load(&mut self, l: fs_formats::Loaded, path: Option<PathBuf>) {
+        let hashes = events_by_id(&l.doc);
+        self.load_hashed(l.doc, (l.format, l.encoding, l.bom), path, hashes);
+    }
+
+    /// The document becomes the session's, with its format, encoding and BOM; `hashes` are its
+    /// lines' ([`events_by_id`]), which mark what was edited since.
+    fn load_hashed(
+        &mut self,
+        doc: Document,
+        (format, encoding, bom): (Format, &'static Encoding, bool),
+        path: Option<PathBuf>,
+        hashes: HashMap<EventId, u64>,
+    ) {
         let limit = self.ed.limit;
-        self.ed = Editor::new(l.doc);
+        self.ed = Editor::new(doc);
         self.ed.limit = limit;
         self.subs_fps = None;
         self.filter_settings.clear();
         self.path = path;
-        self.format = l.format;
-        self.disk_format = l.format;
-        self.encoding = l.encoding;
-        self.bom = l.bom;
-        self.snapshot_loaded();
+        self.format = format;
+        self.disk_format = format;
+        self.encoding = encoding;
+        self.bom = bom;
+        self.saved.clone_from(&hashes);
+        self.loaded = hashes;
         self.refresh();
     }
 

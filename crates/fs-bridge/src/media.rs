@@ -730,6 +730,76 @@ mod tests {
         }
     }
 
+    /// How long a real script takes on its way to the picture, whole and a frame's lines alone:
+    /// FSED_BENCH_SUBS=script.ass cargo test --release -p fs-bridge bench_subs -- --ignored --nocapture
+    /// FSED_BENCH_MEDIA=video.mkv adds that file's fonts, FSED_BENCH_AT=506000,1127000 the times
+    /// (ms) of the frames to draw.
+    #[test]
+    #[ignore]
+    fn bench_subs() {
+        use std::time::Instant;
+        let Ok(path) = std::env::var("FSED_BENCH_SUBS") else {
+            return;
+        };
+        let t0 = Instant::now();
+        let mut s = crate::session::Session::default();
+        s.open(&path).unwrap();
+        eprintln!("opened: {:?}, {} rows", t0.elapsed(), s.row_count());
+        let mut r = Renderer::new().unwrap();
+        if let Ok(media) = std::env::var("FSED_BENCH_MEDIA") {
+            let t0 = Instant::now();
+            r.load_attached_fonts(&media);
+            eprintln!("the video's fonts: {:?}", t0.elapsed());
+        }
+        let at: Vec<i64> = std::env::var("FSED_BENCH_AT")
+            .map(|v| v.split(',').filter_map(|t| t.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        let (w, h) = (1920usize, 1080usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        let mut draw = |r: &mut Renderer, what: &str, ms: i64| {
+            let t0 = Instant::now();
+            r.overlay(ms, w, h, w, h, &mut rgba).unwrap();
+            let first = t0.elapsed();
+            let t0 = Instant::now();
+            r.overlay(ms + 42, w, h, w, h, &mut rgba).unwrap();
+            eprintln!(
+                "  {what} at {ms} ms: drawn in {first:?}, the next frame in {:?}",
+                t0.elapsed()
+            );
+        };
+        for round in ["first", "again"] {
+            let subs = s.render_subs(false, -1);
+            let t0 = Instant::now();
+            let script = subs.script();
+            let written = t0.elapsed();
+            let t0 = Instant::now();
+            r.add_script_fonts(&subs.doc);
+            r.set_script(&script).unwrap();
+            eprintln!(
+                "the whole script, {round}: {} bytes written in {written:?}, read by libass in {:?}",
+                script.len(),
+                t0.elapsed()
+            );
+            for &ms in &at {
+                draw(&mut r, "whole", ms);
+            }
+        }
+        for &ms in &at {
+            let subs = s.render_subs(false, ms);
+            let t0 = Instant::now();
+            let script = subs.script();
+            let written = t0.elapsed();
+            let t0 = Instant::now();
+            r.set_script(&script).unwrap();
+            eprintln!(
+                "the lines of {ms} ms: {} bytes written in {written:?}, read by libass in {:?}",
+                script.len(),
+                t0.elapsed()
+            );
+            draw(&mut r, "its lines", ms);
+        }
+    }
+
     /// FSED_BENCH_MEDIA=video.mkv cargo test --release -p fs-bridge bench_media -- --ignored --nocapture
     #[test]
     #[ignore]

@@ -102,6 +102,55 @@ pub fn clean_cache(dir: &Path, ext: &str, used: &str, max_bytes: u64, max_files:
 
 #[cfg(test)]
 mod tests {
+    /// A track's events go into the header's `[Events]`, wherever in the header that section is.
+    #[test]
+    fn a_track_s_events_go_into_the_events_section() {
+        let events = || {
+            [
+                "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,a\n",
+                "Dialogue: 1,0:00:02.00,0:00:03.00,Default,,0,0,0,,b\n",
+            ]
+            .into_iter()
+            .map(String::from)
+        };
+        let format =
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
+        let both = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,a\nDialogue: 1,0:00:02.00,0:00:03.00,Default,,0,0,0,,b\n";
+        // the usual header: [Events] and its Format line last, here without a line end and with NULs
+        let last = format!("[Script Info]\nTitle: x\n\n[V4+ Styles]\n\n[Events]\n{format}");
+        assert_eq!(
+            super::ass_script(&format!("{last}\0\0"), events()),
+            format!("{last}\n{both}")
+        );
+        // mkvmerge's header of a script with extradata: comments in [Events], a section after it
+        let comment =
+            "Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,template line,{\\fad(100,100)}";
+        let extradata = "[Aegisub Extradata]\r\nData: 1,fold,e1\r\n";
+        let header =
+            format!("[Script Info]\r\n\r\n[Events]\r\n{format}\r\n{comment}\r\n\r\n{extradata}");
+        let script = super::ass_script(&header, events());
+        assert_eq!(
+            script,
+            format!(
+                "[Script Info]\r\n\r\n[Events]\r\n{format}\r\n{comment}\r\n{both}\r\n{}\n",
+                extradata.trim_end()
+            )
+        );
+        // no [Events] at all: one is made, after whatever the header has
+        assert_eq!(
+            super::ass_script("[Script Info]\nTitle: x\n", events()),
+            format!("[Script Info]\nTitle: x\n\n[Events]\n{format}\n{both}")
+        );
+        // an empty [events] in other letters, followed by a section
+        assert_eq!(
+            super::ass_script(
+                "[Script Info]\n[events]\n[Fonts]\nfontname: a.ttf\n",
+                events()
+            ),
+            format!("[Script Info]\n[events]\n{both}\n[Fonts]\nfontname: a.ttf\n")
+        );
+    }
+
     #[test]
     fn clean_cache_keeps_the_newest_within_limits() {
         let dir = tempfile::tempdir().unwrap();
@@ -336,13 +385,48 @@ pub fn extract_subtitles_with(
         })
         .collect();
     lines.sort_by_key(|l| l.0);
-    let mut out = header.trim_end_matches('\0').trim_end().to_owned();
-    out.push('\n');
-    if !out.contains("[Events]") {
+    Ok((ass_script(&header, lines.into_iter().map(|l| l.1)), "ass"))
+}
+
+/// An ASS script from a Matroska track's header (its CodecPrivate) and its events, each a
+/// `Dialogue:` line ending in a newline. The events go to the end of the header's `[Events]`
+/// section, as Aegisub puts them, and not to the end of the header: mkvmerge keeps every
+/// section of the script there, and the comment lines of its `[Events]`, so a script saved by
+/// Aegisub with extradata (folds, a templater's lines) goes on with `[Aegisub Extradata]`
+/// after the events. Lines appended there belong to that section and are no events at all.
+fn ass_script(header: &str, events: impl Iterator<Item = String>) -> String {
+    let header = header.trim_end_matches('\0').trim_end();
+    // the end of the last line with text in the last [Events] section
+    let (mut at, mut in_events, mut end) = (0, false, None);
+    for line in header.split_inclusive('\n') {
+        let text = line.trim();
+        if text.starts_with('[') && text.ends_with(']') {
+            in_events = text.eq_ignore_ascii_case("[Events]");
+        }
+        at += line.len();
+        if in_events && !text.is_empty() {
+            end = Some(at);
+        }
+    }
+    let (before, after) = header.split_at(end.unwrap_or(header.len()));
+    let mut out = String::with_capacity(header.len() + 128);
+    out.push_str(before);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if end.is_none() {
         out += "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
     }
-    out.extend(lines.into_iter().map(|l| l.1));
-    Ok((out, "ass"))
+    out.extend(events);
+    if !after.trim().is_empty() {
+        // the sections after the events, a blank line before them as they had
+        if !after.starts_with(['\r', '\n']) {
+            out.push('\n');
+        }
+        out.push_str(after);
+        out.push('\n');
+    }
+    out
 }
 
 /// Fonts attached to a Matroska file, as (file name, data).

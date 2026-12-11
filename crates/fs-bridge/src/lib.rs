@@ -623,7 +623,7 @@ pub mod ffi {
             include_blank: bool,
         ) -> Result<()>;
         /// The stream `read_embedded` took out of `video`, as an unsaved ASS script.
-        fn open_embedded_subs(self: &mut Session, subs: &EmbeddedSubs, video: &str) -> Result<()>;
+        fn open_embedded_subs(self: &mut Session, subs: &EmbeddedSubs);
         fn save(self: &mut Session, path: &str) -> Result<()>;
         /// Whether the format a save to `path` writes (its extension's, for a new name) holds
         /// all of the subtitles; Save asks for an ASS name if not.
