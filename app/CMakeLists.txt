@@ -155,6 +155,14 @@ if(WIN32)
 elseif(NOT APPLE)
     install(DIRECTORY ${FS_DEPS_DIR}/lib/ DESTINATION lib FILES_MATCHING PATTERN "*.so*"
         PATTERN "libharfbuzz-*" EXCLUDE PATTERN "libbrotlienc*" EXCLUDE PATTERN "libpkgconf*" EXCLUDE)
+    # Qt's XCB plugin needs this even on Ubuntu desktops that ship without it.
+    # Copy the real library under its soname so ZIP extractors need no symlink support.
+    find_library(FS_XCB_CURSOR NAMES libxcb-cursor.so.0)
+    if(FS_XCB_CURSOR AND EXISTS "/usr/share/doc/libxcb-cursor0/copyright")
+        file(REAL_PATH "${FS_XCB_CURSOR}" fs_cursor_file)
+        install(FILES "${fs_cursor_file}" DESTINATION lib RENAME libxcb-cursor.so.0)
+        install(FILES /usr/share/doc/libxcb-cursor0/copyright DESTINATION licenses RENAME libxcb-cursor0.txt)
+    endif()
 endif()
 # shortcut: on macOS the vcpkg dylibs are not copied into the bundle yet; add with the macOS package job.
 qt_generate_deploy_app_script(TARGET fsed OUTPUT_SCRIPT FS_DEPLOY_SCRIPT NO_UNSUPPORTED_PLATFORM_ERROR)

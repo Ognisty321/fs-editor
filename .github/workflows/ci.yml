@@ -61,7 +61,8 @@ jobs:
           - os: windows-latest
             preset: windows
             triplet: x64-windows
-          - os: ubuntu-24.04
+          # Build the executable and all native dependencies against Jammy's glibc 2.35.
+          - os: ubuntu-22.04
             preset: unix
             triplet: x64-linux-dynamic
     runs-on: ${{ matrix.os }}
@@ -91,7 +92,11 @@ jobs:
           echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-bin" >> "$GITHUB_ENV"
       - name: System packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev ninja-build nasm libgl1-mesa-dev libxkbcommon-dev autoconf-archive bison flex gperf zip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev ninja-build nasm libgl1-mesa-dev libxkbcommon-dev autoconf-archive bison flex gperf zip g++-12 libxcb-cursor0
+          echo "CC=gcc-12" >> "$GITHUB_ENV"
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
       - uses: jurplel/install-qt-action@v4
         with:
           version: '6.12.*'
@@ -167,14 +172,6 @@ jobs:
       - name: Package
         shell: bash
         run: cd app/build-${{ matrix.preset }} && cpack -C Release
-      # unpacked by a tool that skips zip symlinks (Python's zipfile), as a user's might, every library still loads
-      - name: Check package (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' app/build-unix/*.zip "$RUNNER_TEMP/pkg"
-          ldd_out=$(env -u LD_LIBRARY_PATH ldd "$RUNNER_TEMP"/pkg/*/bin/fsed)
-          echo "$ldd_out"
-          if grep 'not found' <<<"$ldd_out"; then exit 1; fi
       - name: Check package dictionaries
         shell: bash
         run: |
@@ -198,16 +195,20 @@ jobs:
         run: |
           tmp=$(cygpath -u "$RUNNER_TEMP")
           tools/smoke.sh "$(ls "$tmp"/smoke-pkg/*/bin/fsed.exe)" "$tmp/smoke"
-      # shortcut: Xvfb with Mesa's software OpenGL is new on the runners, so on branches and PRs a
-      # failure is reported without failing the job; drop continue-on-error once it has stayed green.
-      # A release tag always requires it: no package ships with a failed smoke test.
+      # Test the extracted files without the build machine's Qt library paths.
+      - name: Check Linux package compatibility
+        if: runner.os == 'Linux'
+        run: |
+          python3 -I tools/check-linux-package.py "$RUNNER_TEMP"/smoke-pkg/*
+          ldd_out=$(env -u LD_LIBRARY_PATH ldd "$RUNNER_TEMP"/smoke-pkg/*/bin/fsed 2>&1)
+          echo "$ldd_out"
+          if grep 'not found' <<<"$ldd_out"; then exit 1; fi
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
-        continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
-          sudo apt-get install -y xvfb libgl1-mesa-dri libegl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0
+          sudo apt-get install -y xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0
           chmod +x "$RUNNER_TEMP"/smoke-pkg/*/bin/fsed
-          xvfb-run -a tools/smoke.sh "$(ls "$RUNNER_TEMP"/smoke-pkg/*/bin/fsed)" "$RUNNER_TEMP/smoke"
+          env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH xvfb-run -a tools/smoke.sh "$RUNNER_TEMP"/smoke-pkg/*/bin/fsed "$RUNNER_TEMP/smoke"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

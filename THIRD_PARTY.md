@@ -38,6 +38,7 @@ Versions come from [docs/research/dependencies.md](docs/research/dependencies.md
 | Component | Licence | How it is included |
 |---|---|---|
 | Qt 6.12 | LGPLv3 | dynamically |
+| xcb-util-cursor | MIT/X Consortium | Linux ZIP, with the licence in `licenses/libxcb-cursor0.txt` |
 | `qsb` (qtshadertools) | GPLv3 | build time only, not distributed |
 | BestSource R23 | MIT | statically |
 | FFmpeg 9.1 | LGPL-2.1+ | dynamically, without `gpl` and `nonfree` |
