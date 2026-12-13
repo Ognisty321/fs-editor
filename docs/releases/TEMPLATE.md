@@ -53,7 +53,7 @@ line too). Rules:
 | File | Platform | Notes |
 |---|---|---|
 | `FS-Editor-<version>-windows-x64.zip` | Windows 10/11, 64-bit | |
-| `FS-Editor-<version>-linux-x64.zip` | Linux x86-64 | built on Ubuntu 24.04 |
+| `FS-Editor-<version>-linux-x64.zip` | Linux x86-64 | built and tested on Ubuntu 22.04 |
 | `SHA256SUMS.txt` | | SHA-256 checksums of both packages |
 
 ## Install

@@ -34,7 +34,7 @@ Grab the ZIP for your system from the [latest release](https://github.com/Ognist
 | Package | System |
 |---|---|
 | `FS-Editor-<version>-windows-x64.zip` | Windows 10/11, 64-bit |
-| `FS-Editor-<version>-linux-x64.zip` | Linux x86-64 (built on Ubuntu 24.04) |
+| `FS-Editor-<version>-linux-x64.zip` | Linux x86-64 (Ubuntu 22.04 or later for new builds, Ubuntu 24.04 for releases through 0.1.4) |
 
 Releases up to 0.1.2 name them `FS-Editor-<version>-win64.zip` and `FS-Editor-<version>-Linux.zip`.
 
@@ -178,7 +178,9 @@ cmake -S app --preset windows -DCMAKE_PREFIX_PATH=C:/Qt/6.12.0/msvc2022_64 -DFS_
 cmake --build app/build-windows --config Release
 ```
 
-Linux (CI builds on Ubuntu 24.04; also tested on 26.04 with GCC and Qt 6.12 from aqtinstall) and macOS:
+Linux and macOS:
+
+Linux CI builds the editor and its media dependencies on Ubuntu 22.04 with GCC 12. To reproduce the Linux release on 22.04, install `g++-12` and CMake 3.28+ and run `export CC=gcc-12 CXX=g++-12` before step 2. Building on a newer distribution can raise the minimum glibc and libstdc++ versions the ZIP requires.
 
 ```bash
 cmake -S app --preset unix -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.0/gcc_64 -DFS_DEPS_DIR=$HOME/.cache/fs-editor/deps/installed/x64-linux-dynamic
