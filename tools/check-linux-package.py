@@ -12,6 +12,9 @@ LIMITS = {"GLIBC": (2, 35), "GLIBCXX": (3, 4, 30), "CXXABI": (1, 3, 13)}
 
 def main(package: Path) -> None:
     errors = []
+    for required in ["lib/libxcb-cursor.so.0", "licenses/libxcb-cursor0.txt"]:
+        if not (package / required).is_file():
+            errors.append(f"Missing {required}")
     for path in [package / "bin/fsed", *sorted(package.rglob("*.so*"))]:
         info = subprocess.check_output(["readelf", "--version-info", path], text=True)
         for name, version in set(re.findall(r"\b(GLIBC|GLIBCXX|CXXABI)_([0-9.]+)", info)):

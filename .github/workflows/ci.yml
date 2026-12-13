@@ -94,7 +94,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev ninja-build nasm libgl1-mesa-dev libxkbcommon-dev autoconf-archive bison flex gperf zip g++-12
+          sudo apt-get install -y libasound2-dev ninja-build nasm libgl1-mesa-dev libxkbcommon-dev autoconf-archive bison flex gperf zip g++-12 libxcb-cursor0
           echo "CC=gcc-12" >> "$GITHUB_ENV"
           echo "CXX=g++-12" >> "$GITHUB_ENV"
       - uses: jurplel/install-qt-action@v4
@@ -206,7 +206,7 @@ jobs:
       - name: Smoke test (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y xvfb libgl1-mesa-dri libegl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0
+          sudo apt-get install -y xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0
           chmod +x "$RUNNER_TEMP"/smoke-pkg/*/bin/fsed
           env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH xvfb-run -a tools/smoke.sh "$RUNNER_TEMP"/smoke-pkg/*/bin/fsed "$RUNNER_TEMP/smoke"
       - uses: actions/upload-artifact@v7

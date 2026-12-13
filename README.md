@@ -120,7 +120,7 @@ See [docs/CLI.md](docs/CLI.md) for every command (`info`, `check`, `fonts`, `res
 On Linux, vcpkg and ALSA also need system packages (Ubuntu):
 
 ```bash
-sudo apt-get install -y libasound2-dev ninja-build nasm libgl1-mesa-dev libxkbcommon-dev autoconf-archive bison flex gperf zip
+sudo apt-get install -y libasound2-dev ninja-build nasm libgl1-mesa-dev libxkbcommon-dev autoconf-archive bison flex gperf zip libxcb-cursor0
 ```
 
 > [!IMPORTANT]
@@ -210,7 +210,7 @@ cd app/build-windows && cpack -C Release
 cd app/build-unix && cpack
 ```
 
-On Linux the package uses the RUNPATH `$ORIGIN/../lib`; the only system libraries it needs are the X11/xcb ones Qt requires (`libxcb-cursor0`, `libxkbcommon-x11-0` and friends), present on any desktop install.
+The Linux package uses the RUNPATH `$ORIGIN/../lib`. The Ubuntu build includes `libxcb-cursor.so.0` for Qt's XCB plugin. It uses the desktop's remaining X11/XCB, OpenGL and audio libraries.
 
 ## Testing
 
