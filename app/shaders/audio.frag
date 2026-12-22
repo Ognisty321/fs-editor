@@ -52,7 +52,9 @@ void main()
     if (p0.x < 0.5) {
         vec3 m = texture(tex, vec2(uv.x, 0.5)).rgb;
         float y = (0.5 - uv.y) * 2.0 / p0.y;
-        if (y >= m.r && y <= m.g)
+        // from pixel to pixel: silence is a line one pixel high, as in Aegisub, not a range no pixel is in
+        float h = 0.5 * fwidth(y);
+        if (y >= m.r - h && y < m.g + h)
             fragColor = p1.y > 0.5 && abs(y) <= m.b ? c3 : c2;
         else
             fragColor = bg;

@@ -5,6 +5,7 @@
 #include "grid.h"
 #include "icons.h"
 #include "mainwindow.h"
+#include "smokemonkey.h"
 #include "tabpanel.h"
 #include "theme.h"
 #include "updates.h"
@@ -175,9 +176,6 @@ static LONG WINAPI crashHandler(EXCEPTION_POINTERS *ep) {
 }
 #endif
 
-// A panic on the GUI thread: the bridge aborts the process right after.
-// Aegisub's OnExceptionInMainLoop: an exception out of an event handler (a bridge error a slot
-// missed) writes the autosaves and says so, and the app goes on instead of ending
 // The program's widget style: the platform's, with scroll bars that keep their width. The Windows 11
 // style draws a scroll bar as a two-pixel line and gives it its full width and its arrows only while
 // the pointer is over it; here it is drawn that way all the time. Other styles are left as they are.
@@ -201,6 +199,8 @@ private:
     mutable int m_narrows = -1; // not asked yet: the base style exists only once the application does
 };
 
+// Aegisub's OnExceptionInMainLoop: an exception out of an event handler (a bridge error a slot
+// missed) writes the autosaves and says so, and the app goes on instead of ending
 class App final : public QApplication {
 public:
     using QApplication::QApplication;
@@ -227,6 +227,7 @@ private:
     }
 };
 
+// A panic on the GUI thread: the bridge aborts the process right after.
 struct PanicRecovery final : fsb::PanicHandler {
     void fatal(rust::Str) const override { recoverTabs(); } // Rust already printed the message
 };
@@ -281,6 +282,8 @@ int main(int argc, char **argv) {
 #endif
     std::signal(SIGABRT, fatalSignal);
     fsb::install_panic_hook(std::make_unique<PanicRecovery>());
+    // its file dialogs are answered by the test, which only reaches those Qt draws
+    if (qEnvironmentVariableIsSet("FSED_SMOKE_MONKEY")) QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     App app(argc, argv);
     if (const QString f = qEnvironmentVariable("FSED_CHECK_ASSOC"); !f.isEmpty()) return checkAssoc(f) ? 0 : 1;
     QApplication::setOrganizationName("FS Editor");
@@ -290,8 +293,9 @@ int main(int argc, char **argv) {
     QApplication::setWindowIcon(appIcon()); // every window and dialog, the About box's picture, the taskbar
     const bool smoke = qEnvironmentVariableIsSet("FSED_SMOKE");
     if (smoke) {
-        // separate, fresh settings so smoke runs never touch the user's own
-        QApplication::setApplicationName("FS Editor smoke test");
+        // separate, fresh settings so smoke runs never touch the user's own, and with
+        // FSED_SMOKE_NAME=n not each other's either: runs of different names can go side by side
+        QApplication::setApplicationName(QString("FS Editor smoke test %1").arg(qEnvironmentVariable("FSED_SMOKE_NAME")).trimmed());
         QSettings st;
         st.clear();
         st.setValue("main/askSession", false);
@@ -414,6 +418,20 @@ int main(int argc, char **argv) {
                         QKeyEvent e(QEvent::KeyPress, k[i].key(), k[i].keyboardModifiers()); // "F, Esc": in turn
                         QApplication::sendEvent(view, &e);
                     }
+                // FSED_SMOKE_TIME="0:00:10.05" types it over the line's start time, key by key, and notes the
+                // time the line has then
+                if (const QString keys = qEnvironmentVariable("FSED_SMOKE_TIME"); !keys.isEmpty()) {
+                    auto *time = w.current()->edit()->findChild<TimeEdit *>();
+                    time->setFocus();
+                    time->setCursorPosition(0);
+                    for (const QChar ch : keys) {
+                        QKeyEvent e(QEvent::KeyPress, 0, Qt::NoModifier, QString(ch));
+                        QApplication::sendEvent(time, &e);
+                    }
+                    std::fprintf(stderr, "start: %s, shown: %s\n",
+                                 qPrintable(fs::fmtTime(w.current()->s().row(size_t(w.current()->active())).start)),
+                                 qPrintable(time->displayText()));
+                }
                 // FSED_SMOKE_DBLCLICK="x,y": a left double-click on the video, in view fractions
                 if (const QStringList d = qEnvironmentVariable("FSED_SMOKE_DBLCLICK").split(','); d.size() == 2) {
                     QWidget *view = w.current()->video()->view();
@@ -461,11 +479,17 @@ int main(int argc, char **argv) {
                 }
             });
     // FSED_SMOKE_ACTION runs a menu command by id ("a;b" one after the other); a modal dialog
-    // it opens is grabbed instead.
+    // it opens is grabbed instead. A number among them ("a;500;b") waits so many ms, for what the
+    // command before does with the window painted in between.
     if (const QString ids = qEnvironmentVariable("FSED_SMOKE_ACTION"); !ids.isEmpty())
         QTimer::singleShot(std::max(700, qEnvironmentVariableIntValue("FSED_SMOKE_MS") * 2 / 3), &w, [&w, ids] {
-            for (const QString &id : ids.split(';'))
-                if (auto *a = w.action(id)) a->trigger();
+            int at = 0;
+            for (const QString &id : ids.split(';')) {
+                bool wait = false;
+                if (const int ms = id.toInt(&wait); wait) at += ms;
+                else if (auto *a = w.action(id); a && at) QTimer::singleShot(at, a, &QAction::trigger);
+                else if (a) a->trigger();
+            }
         });
     // FSED_SMOKE_MENU="Automation" opens that menu of the window, or a submenu of it, by its title;
     // "video>Audio streams" opens the video's context menu with that submenu shown ("tabs>..." the
@@ -764,7 +788,10 @@ int main(int argc, char **argv) {
         }
 #endif
     }
-    if (const QString out = qEnvironmentVariable("FSED_SMOKE"); !out.isEmpty())
+    // FSED_SMOKE_MONKEY="seed,steps" uses the window at random instead of taking the shot
+    if (qEnvironmentVariableIsSet("FSED_SMOKE_MONKEY"))
+        QTimer::singleShot(std::max(1000, qEnvironmentVariableIntValue("FSED_SMOKE_MS")), &w, [&w] { startSmokeMonkey(w); });
+    else if (const QString out = qEnvironmentVariable("FSED_SMOKE"); !out.isEmpty())
         QTimer::singleShot(std::max(1000, qEnvironmentVariableIntValue("FSED_SMOKE_MS")), &w, [&w, out] {
             QWidget *shot = smokeDialog(w);
             if (!shot) shot = &w;

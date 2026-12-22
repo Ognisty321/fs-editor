@@ -468,6 +468,8 @@ pub struct Audio {
     spectrum: Spectrogram,
     /// None when no output device is available (the graph still works).
     player: Option<Player>,
+    /// As last set, for a player made later.
+    volume: f32,
     /// The decoders filling the track in; they stop when it is dropped.
     loading: Option<Loading>,
 }
@@ -479,6 +481,7 @@ impl Audio {
             spectrum: Spectrogram::new(pcm.clone(), SpectrumConfig::default()),
             // ~200 ms (WASAPI), on the thread that opens the audio
             player: Player::new(pcm, get(&AUDIO_DEVICE).as_deref()).ok(),
+            volume: 1.0,
             loading,
         }
     }
@@ -620,7 +623,14 @@ impl Audio {
     }
 
     pub fn play(&mut self, start_ms: i64, end_ms: i64) -> Result<(), String> {
+        // headphones pulled out or put in since: on the device there is now
+        if self.player.as_ref().is_none_or(Player::is_lost) {
+            self.player = None; // its stream is let go of first
+            let pcm = self.peaks.pcm().clone();
+            self.player = Player::new(pcm, get(&AUDIO_DEVICE).as_deref()).ok();
+        }
         let p = self.player.as_ref().ok_or("no audio output device")?;
+        p.set_volume(self.volume);
         p.play_ms(start_ms, end_ms);
         Ok(())
     }
@@ -645,7 +655,8 @@ impl Audio {
         self.player.as_ref().map_or(-1, Player::position_ms)
     }
 
-    pub fn set_volume(&self, v: f32) {
+    pub fn set_volume(&mut self, v: f32) {
+        self.volume = v;
         if let Some(p) = &self.player {
             p.set_volume(v);
         }

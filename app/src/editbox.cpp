@@ -16,6 +16,7 @@
 #include <QComboBox>
 #include <QLocale>
 #include <QCompleter>
+#include <QClipboard>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -44,6 +45,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <memory>
 #include <optional>
 
 // ---- TimeEdit ---------------------------------------------------------------
@@ -55,19 +57,32 @@ TimeEdit::TimeEdit(QWidget *parent) : QLineEdit(parent) {
 
 void TimeEdit::setFrames(bool on) {
     m_frames = on;
-    setInputMask(on ? QString() : "9:99:99.99;0");
-    setFixedWidth(fontMetrics().horizontalAdvance("0:00:00.00") + 14);
+    if (on) setInputMask({});
+    else showTime(fs::fmtTime(0));
+}
+
+// The mask has as many digits of hours as the time: it would cut a longer one off and leave
+// another time in the field (10:00:01.00 would be 1:00:00.01).
+void TimeEdit::showTime(const QString &time) {
+    if (const QString mask = QString(time.indexOf(':'), '9') + ":99:99.99;0"; inputMask() != mask) {
+        setInputMask(mask);
+        setFixedWidth(fontMetrics().horizontalAdvance(time) + 14);
+    }
+    setText(time);
 }
 
 void TimeEdit::setMs(qint64 ms, qint64 frame) {
     const QString shown = m_frames ? QString::number(frame) : fs::fmtTime(ms);
     if (displayText() == shown) return; // set again it paints again, and that for every key typed in the text
     const int pos = cursorPosition();
-    setText(shown);
+    if (m_frames) setText(shown);
+    else showTime(shown);
     setCursorPosition(pos);
 }
 
-qint64 TimeEdit::ms() const { return m_frames ? -1 : fs::parseTime(text()); }
+// what the field shows: text() leaves out every 0 of a time, as the mask's blank, so 0:00:10.05
+// would be read as 1.5 seconds
+qint64 TimeEdit::ms() const { return m_frames ? -1 : fs::parseTime(displayText()); }
 qint64 TimeEdit::frame() const {
     bool ok;
     const qint64 f = text().toLongLong(&ok);
@@ -75,10 +90,36 @@ qint64 TimeEdit::frame() const {
 }
 
 void TimeEdit::wheelEvent(QWheelEvent *e) {
-    const int step = e->angleDelta().y() > 0 ? 1 : -1;
-    if (m_frames) setText(QString::number(std::max<qint64>(0, frame() + step)));
-    else setText(fs::fmtTime(std::max<qint64>(0, ms() + step * 10)));
+    const int step = m_wheel.take(e->angleDelta().y());
+    if (!step) return;
+    setMs(std::max<qint64>(0, ms() + step * 10), std::max<qint64>(0, frame() + step));
     emit edited();
+}
+
+// Aegisub's PasteTime: a time pasted takes the place of the whole field, wherever the cursor is
+bool TimeEdit::pasteTime() {
+    const QString text = QApplication::clipboard()->text().trimmed();
+    const qint64 ms = m_frames || !text.contains(':') ? -1 : fs::parseTime(text);
+    if (ms < 0) return false;
+    setMs(ms, 0);
+    selectAll();
+    emit edited();
+    return true;
+}
+
+void TimeEdit::keyPressEvent(QKeyEvent *e) {
+    if (!e->matches(QKeySequence::Paste) || !pasteTime()) QLineEdit::keyPressEvent(e);
+}
+
+void TimeEdit::contextMenuEvent(QContextMenuEvent *e) {
+    const std::unique_ptr<QMenu> menu(createStandardContextMenu());
+    if (auto *paste = menu->findChild<QAction *>("edit-paste")) {
+        paste->disconnect();
+        connect(paste, &QAction::triggered, this, [this] {
+            if (!pasteTime()) QLineEdit::paste();
+        });
+    }
+    menu->exec(e->globalPos());
 }
 
 // ---- text editor --------------------------------------------------------------
@@ -232,9 +273,9 @@ private:
 size_t bytePos(const QString &s, int index) { return size_t(s.left(index).toUtf8().size()); }
 } // namespace
 
-QString spell::dir() {
-    return QSettings().value("spell/dir", QCoreApplication::applicationDirPath() + "/dictionaries").toString();
-}
+QString spell::defaultDir() { return QCoreApplication::applicationDirPath() + "/dictionaries"; }
+
+QString spell::dir() { return QSettings().value("spell/dir", defaultDir()).toString(); }
 
 QStringList spell::languages(const QString &in) {
     QStringList out;
@@ -573,9 +614,10 @@ void SubsTextEdit::wheelEvent(QWheelEvent *e) {
     while (hex > 0 && isxdigit(t[hex - 1].toLatin1())) --hex;
     bool ok = s < end && !(hex >= 2 && t.mid(hex - 2, 2).compare("&H", Qt::CaseInsensitive) == 0);
     const double v = ok ? t.mid(s, end - s).toDouble(&ok) : 0;
-    if (!ok) return e->accept();
+    const int turn = m_wheel.take(delta);
+    if (!ok || !turn) return e->accept();
     const int dot = int(t.indexOf('.', s));
-    const double step = (dot >= 0 && dot < at && dot < end ? 0.1 : 1) * (delta > 0 ? 1 : -1);
+    const double step = (dot >= 0 && dot < at && dot < end ? 0.1 : 1) * turn;
     QTextCursor c(document());
     c.setPosition(s);
     c.setPosition(end, QTextCursor::KeepAnchor);
@@ -763,23 +805,48 @@ QString SubsTextEdit::tagValue(const QRegularExpression &re, int pos) const {
     return ms.isEmpty() ? QString() : ms.last().captured(1);
 }
 
-// Insert `\tag` into the override block at the cursor, or a new `{\tag}`;
-// an existing tag of the same name in that block is replaced.
-void SubsTextEdit::insertTag(const QString &tag) {
+namespace {
+// The tags of "\\fs50\\t(\\b1)\\i1" one by one, those inside parentheses with the tag they belong to.
+QStringList tagList(const QString &tags) {
+    QStringList out;
+    int depth = 0;
+    for (const QChar c : tags) {
+        if (out.isEmpty() || (c == '\\' && depth <= 0)) out << QString();
+        depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+        out.last() += c;
+    }
+    return out;
+}
+
+// Puts `tag` into an override block's text, in place of a tag of the same name.
+void putTag(QString &blk, const QString &tag) {
     static const QRegularExpression nameRe("^\\\\(\\d?[a-zA-Z]+)");
     const QString name = nameRe.match(tag).captured(1);
+    // \c is \1c; a font's or a style's name runs into its tag's; animations add up
+    const QString re = name.isEmpty() || name == "t"  ? QString()
+                       : name == "1c" || name == "c"  ? QString("1?c(?![a-zA-Z])")
+                       : name.startsWith("fn")        ? QString("fn")
+                       : name.startsWith('r')         ? QString("r")
+                                                      : QRegularExpression::escape(name) + "(?![a-zA-Z])";
+    if (re.isEmpty()) {
+        blk += tag;
+        return;
+    }
+    const auto ms = topLevel(blk, QRegularExpression("\\\\" + re + "[^\\\\}]*"));
+    for (auto i = ms.size(); i-- > 0;)
+        blk.replace(ms[i].capturedStart(), ms[i].capturedLength(), i ? QString() : tag);
+    if (ms.isEmpty()) blk += tag;
+}
+} // namespace
+
+// Insert `\tag` (or several) into the override block at the cursor, or a new `{\tag}`;
+// an existing tag of the same name in that block is replaced.
+void SubsTextEdit::insertTag(const QString &tag) {
     QString t = toPlainText();
     int pos = textCursor().position();
     if (const auto [open, close] = blockAt(pos); open >= 0) {
         QString blk = t.mid(open + 1, close - open - 1);
-        // \c is \1c; a font name runs into its tag name
-        const QString re = name == "1c" ? QString("1?c(?![a-zA-Z])")
-                           : name == "fn" ? QString("fn")
-                                          : QRegularExpression::escape(name) + "(?![a-zA-Z])";
-        const auto ms = topLevel(blk, QRegularExpression("\\\\" + re + "[^\\\\}]*"));
-        for (auto i = ms.size(); i-- > 0;)
-            blk.replace(ms[i].capturedStart(), ms[i].capturedLength(), i ? QString() : tag);
-        if (ms.isEmpty()) blk += tag;
+        for (const QString &one : tagList(tag)) putTag(blk, one);
         t.replace(open + 1, close - open - 1, blk);
         pos = open + 1 + int(blk.size()) + 1;
     } else {
@@ -1100,15 +1167,16 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     }
     m_comment = new QCheckBox(tr("Comment"), this);
     m_comment->setToolTip(tr("Comments are not shown"));
-    auto spin = [this](const QString &tip, int max) {
+    auto spin = [this](const QString &tip, int min, int max) {
         auto *s = new QSpinBox(this);
-        s->setRange(0, max);
+        s->setRange(min, max);
         s->setToolTip(tip);
         s->setButtonSymbols(QAbstractSpinBox::NoButtons);
         s->setFixedWidth(fontMetrics().horizontalAdvance("00000") + 10);
         return s;
     };
-    m_layer = spin(tr("Layer: higher layers are drawn on top"), 99999);
+    // the ranges Aegisub reads and takes; reload() widens the layer's to the line's
+    m_layer = spin(tr("Layer: higher layers are drawn on top"), 0, 99999);
     m_start = new TimeEdit(this);
     m_end = new TimeEdit(this);
     m_duration = new TimeEdit(this);
@@ -1124,9 +1192,9 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     m_actor->setMinimumContentsLength(8);
     m_actor->setToolTip(tr("Actor"));
     m_actor->lineEdit()->setPlaceholderText(tr("Actor"));
-    m_ml = spin(tr("Left margin"), 9999);
-    m_mr = spin(tr("Right margin"), 9999);
-    m_mv = spin(tr("Vertical margin"), 9999);
+    m_ml = spin(tr("Left margin"), -9999, 99999);
+    m_mr = spin(tr("Right margin"), -9999, 99999);
+    m_mv = spin(tr("Vertical margin"), -9999, 99999);
     m_effect = new QComboBox(this);
     m_effect->setEditable(true);
     m_effect->setMinimumContentsLength(8);
@@ -1231,19 +1299,19 @@ void EditBox::rebuildTagButtons() {
         if (defs.size() >= 20) return;
         defs << QString("T%1|\\|0").arg(defs.size() + 1);
         st.setValue("edit/tagButtons", defs);
-        configureTagButton(int(defs.size()) - 1);
+        configureTagButton(int(defs.size()) - 1, true);
     });
     m_userTags->addWidget(more);
 }
 
-void EditBox::configureTagButton(int index) {
+void EditBox::configureTagButton(int index, bool added) {
     QSettings st;
     auto defs = st.value("edit/tagButtons").toStringList();
     if (index >= defs.size()) return;
     auto parts = defs[index].split('|');
     TagButtonDialog d(parts.value(0), parts.value(1), parts.value(2).toInt(), this);
     const int r = d.exec();
-    if (r == TagButtonDialog::Delete) defs.removeAt(index);
+    if (r == TagButtonDialog::Delete || (added && r != QDialog::Accepted)) defs.removeAt(index); // not added after all
     else if (r == QDialog::Accepted) defs[index] = d.name() + "|" + d.tag() + "|" + QString::number(d.mode());
     else return;
     st.setValue("edit/tagButtons", defs);
@@ -1364,13 +1432,14 @@ void EditBox::reload() {
     m_original->setText(fs::q(r.original));
     m_doubtful->setChecked(r.doubtful);
     m_comment->setChecked(r.comment);
+    m_layer->setRange(std::min(0, r.layer), std::max(99999, r.layer));
     m_layer->setValue(r.layer);
     if (m_framesMode && !m_tab->video()->hasVideo()) m_timeRadio->setChecked(true);
     showTimes(r, {});
     // style list
     m_style->clear();
     for (const auto &st : s.styles()) m_style->addItem(fs::q(st.name));
-    m_style->setCurrentText(fs::q(r.style));
+    m_style->setCurrentIndex(m_style->findText(fs::q(r.style))); // none for a style the script lacks (Aegisub)
     const auto &ci = m_tab->grid()->columnInfo();
     auto fill = [](QComboBox *c, const rust::Vec<rust::String> &items, const QString &cur) {
         QStringList l;
@@ -1437,18 +1506,19 @@ void EditBox::commit(const char *field) {
             if (e >= rs) e0 = re = e;
         }
     };
-    r.text = fs::rs(m_text->text().replace('\n', "\\N"));
-    r.original = fs::rs(m_original->text().replace('\n', "\\N"));
-    r.doubtful = m_doubtful->isChecked();
-    r.comment = m_comment->isChecked();
-    r.layer = m_layer->value();
-    retime(size_t(m_row), r.start, r.end);
-    r.style = fs::rs(m_style->currentText());
-    r.actor = fs::rs(m_actor->currentText());
-    r.effect = fs::rs(m_effect->currentText());
-    r.margin_l = m_ml->value();
-    r.margin_r = m_mr->value();
-    r.margin_v = m_mv->value();
+    // only the field edited: the others may show less than the line has (a style the script lacks)
+    if (f == "text") r.text = fs::rs(m_text->text().replace('\n', "\\N"));
+    else if (f == "original") r.original = fs::rs(m_original->text().replace('\n', "\\N"));
+    else if (f == "doubtful") r.doubtful = m_doubtful->isChecked();
+    else if (f == "comment") r.comment = m_comment->isChecked();
+    else if (f == "layer") r.layer = m_layer->value();
+    else if (f == "style") r.style = fs::rs(m_style->currentText());
+    else if (f == "actor") r.actor = fs::rs(m_actor->currentText());
+    else if (f == "effect") r.effect = fs::rs(m_effect->currentText());
+    else if (f == "margin_l") r.margin_l = m_ml->value();
+    else if (f == "margin_r") r.margin_r = m_mr->value();
+    else if (f == "margin_v") r.margin_v = m_mv->value();
+    else retime(size_t(m_row), r.start, r.end);
     if (m_lastEdit.isValid() && m_lastEdit.elapsed() > 30000) ++m_undoStep;
     m_lastEdit.start();
     const fs::Utf8 key(QString("edit:%1:%2:%3").arg(m_row).arg(f).arg(m_undoStep));

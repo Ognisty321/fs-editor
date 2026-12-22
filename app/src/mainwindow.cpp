@@ -284,7 +284,10 @@ MainWindow::~MainWindow() {
     qApp->removeEventFilter(this);
     // the scripts still loading may call the host, which goes with this window
     if (m_autoloadJob) (*m_automation)->finish_autoload(std::move(*m_autoloadJob));
-    // tabs hold rust boxes; delete them before the automation host goes away
+    // tabs hold rust boxes; delete them before the automation host goes away. The ones left are not
+    // turned to as they go: that would ask, of a window already closed, whether to read a file
+    // another program changed again, and the program would stay on till it was answered
+    m_tabs->disconnect(this);
     setSplit(nullptr);
     while (m_tabs->count()) delete m_tabs->widget(0);
 }

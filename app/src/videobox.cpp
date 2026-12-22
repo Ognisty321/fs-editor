@@ -38,6 +38,7 @@
 #include <QWheelEvent>
 
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <tuple>
 #include <utility>
@@ -175,7 +176,7 @@ void FrameWorker::render(quint64 id, qint64 frame, qint64 ms, bool subs) {
 
 // ---- view ---------------------------------------------------------------------
 
-VideoView::VideoView(VideoBox *box) : QRhiWidget(box), m_box(box) {
+VideoView::VideoView(VideoBox *box) : RhiView(box), m_box(box) {
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
     setMinimumSize(160, 90);
@@ -495,11 +496,12 @@ void VideoView::wheelEvent(QWheelEvent *e) {
     switch (action) {
     case 0:
     case 1:
-        emit m_box->heightDelta((action ? -dy : dy) / 4);
+        if (const int by = m_wheel.take(dy, 4)) emit m_box->heightDelta(action ? -by : by);
         break;
     case 2:
     case 3:
-        if (dy) zoomBy((dy > 0) != (action == 3) ? 1 / 1.2 : 1.2, e->position()); // 100%..1000% around the cursor
+        // 100%..1000% around the cursor
+        if (const int n = m_wheel.take(dy)) zoomBy(std::pow(1.2, action == 3 ? n : -n), e->position());
         break;
     case 4:
     case 5: {
@@ -546,7 +548,7 @@ void VideoView::keyPressEvent(QKeyEvent *e) {
     case Qt::Key_Right: m_box->stepFrames(1); return;
     case Qt::Key_Escape: m_box->setFullscreen(false); return;
     }
-    QRhiWidget::keyPressEvent(e);
+    RhiView::keyPressEvent(e);
 }
 
 // Kainote's video hotkeys and defaults; Num , is Num . where the numpad types a decimal comma
@@ -607,7 +609,9 @@ void VideoBox::runCommand(const QString &id) {
         if (p.isEmpty() || !m_tab->main()->confirm(tr("Move %1 to the recycle bin?").arg(QFileInfo(p).fileName())))
             return;
         close();
-        QFile::moveToTrash(p);
+        if (QFileInfo(m_tab->audio()->wanted()) == QFileInfo(p)) m_tab->audio()->close(); // it holds the file too
+        if (!QFile::moveToTrash(p))
+            m_tab->main()->error(tr("Could not move %1 to the recycle bin").arg(QDir::toNativeSeparators(p)));
     }
 }
 
@@ -778,11 +782,11 @@ protected:
         QSlider::mousePressEvent(e); // the handle is under the mouse now: dragging on goes on seeking
     }
     void wheelEvent(QWheelEvent *e) override {
-        const int d = e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x();
+        const int d = m_wheel.take(e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x());
         if (!d) return;
         if (e->modifiers() & Qt::ShiftModifier)
             m_box->tab()->main()->action(d > 0 ? "prevKeyframe" : "nextKeyframe")->trigger();
-        else m_box->stepFrames(d > 0 ? -1 : 1);
+        else m_box->stepFrames(-d);
     }
 
 private:
@@ -798,6 +802,7 @@ private:
         return t.first + QStyle::sliderPositionFromValue(minimum(), maximum(), int(frame), t.second);
     }
     VideoBox *m_box;
+    WheelNotches m_wheel;
 };
 
 QToolButton *button(QWidget *parent, const char *name, const QString &tip) {
@@ -972,7 +977,7 @@ void VideoBox::open(const QString &path, qint64 frame, double ar) {
             // built outside the lock: the GUI thread can grab or close meanwhile
             const fs::PercentProgress progress([this, name, cancel](int pct) {
                 QMetaObject::invokeMethod(this, [this, name, pct, cancel] {
-                    if (!*cancel) m_tab->main()->status(tr("Indexing %1… %2%").arg(name).arg(pct));
+                    if (!*cancel) m_tab->main()->status(tr("Indexing %1… %2%").arg(name, QString::number(pct)));
                 });
                 return !*cancel;
             });
@@ -1292,6 +1297,7 @@ void VideoBox::togglePlay() {
 }
 
 void VideoBox::playRange(qint64 from, qint64 to) {
+    if (!hasVideo()) return;
     pause();
     seekMs(from);
     m_playEnd = to;
@@ -1504,5 +1510,5 @@ void VideoBox::openSibling(int dir) {
 
 void VideoBox::wheelEvent(QWheelEvent *e) {
     // the wheel over the control panel changes the volume
-    m_volume->setValue(m_volume->value() + e->angleDelta().y() / 24);
+    m_volume->setValue(m_volume->value() + m_wheel.take(e->angleDelta().y(), 24));
 }

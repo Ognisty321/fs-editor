@@ -274,7 +274,6 @@ impl Session {
     }
 }
 
-/// The originals of translation pairs take their translations' times.
 /// `evs` (in order) joined as [`Session::join_rows`]'s `mode` says, apart from any file.
 fn join_apart(evs: Vec<Event>, mode: u8) -> Event {
     let last = evs.last().map(|e| e.text.clone()).unwrap_or_default();

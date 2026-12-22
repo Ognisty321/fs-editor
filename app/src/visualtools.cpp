@@ -30,11 +30,13 @@
 
 Drawing Drawing::parse(const QString &s) {
     Drawing d;
-    const QStringList tok = s.simplified().split(' ', Qt::SkipEmptyParts);
+    // a command may touch the numbers around it ("0l10 0"), as libass and VSFilter read it
+    static const QRegularExpression command("([mnlbspcMNLBSPC])");
+    const QStringList tok = QString(s).replace(command, " \\1 ").simplified().split(' ', Qt::SkipEmptyParts);
     char type = 0;
     std::vector<double> nums;
     auto flush = [&] {
-        if (!type) return;
+        if (!type) return nums.clear();
         Cmd c{type, {}};
         for (size_t i = 0; i + 1 < nums.size(); i += 2) c.pts.emplace_back(nums[i], nums[i + 1]);
         if (type == 'b') {
@@ -72,7 +74,7 @@ QString Drawing::toString() const {
     char last = 0;
     for (const auto &c : cmds) {
         // repeat letters only when the command changes (l 1 2 3 4)
-        if (c.type != last || c.type == 'm' || c.type == 'b') out << QString(QChar(c.type));
+        if (c.type != last || c.type == 'm' || c.type == 'b' || c.type == 's') out << QString(QChar(c.type));
         last = c.type;
         for (const auto &p : c.pts) out << num(p.x()) << num(p.y());
     }
@@ -1693,7 +1695,7 @@ bool VisualTools::move(QMouseEvent *e) {
         }
         QPointF pt = m_drag == 5 ? now : m_pressS + delta; // Shift keeps a point on one axis
         if (m_tool == VClip) pt *= std::pow(2.0, std::max(1, m_v.clip_scale) - 1);
-        else pt = scriptToDraw(now);
+        else pt = scriptToDraw(pt);
         if (m_drag == 5) {
             // the picked shape fitted into the dragged rectangle
             QPointF d = pt - m_shapeA;
@@ -1828,7 +1830,7 @@ bool VisualTools::vecKey(QKeyEvent *e) {
 
 bool VisualTools::wheel(QWheelEvent *e) {
     if (m_tool != AllTags || m_hydra.empty() || !shown()) return false;
-    const int d = e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x();
+    const int d = m_wheel.take(e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x());
     if (!d) return true;
     if (e->modifiers() & Qt::ShiftModifier) { // another tag (Kainote)
         const int n = m_tagName->count();
@@ -1838,7 +1840,7 @@ bool VisualTools::wheel(QWheelEvent *e) {
     // a step on the slider at the mouse's height, the first one elsewhere
     const int i = std::max(0, sliderAt(QPointF(sliderLine(0).x1(), e->position().y())));
     grabTexts();
-    m_hv[i] = snapped(i, m_hv[i] + (d > 0 ? htag().step : -htag().step));
+    m_hv[i] = snapped(i, m_hv[i] + d * htag().step);
     // the notches on one line and tag are one undo step
     m_amend = QString("visual-tags-wheel-%1-%2").arg(m_box->tab()->active()).arg(htag().tag);
     applyHydra();

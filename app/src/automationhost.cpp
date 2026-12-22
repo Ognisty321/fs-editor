@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 
 // Aegisub's DialogProgress: the task, a bar, what the script writes (aegisub.debug.out, its errors)
@@ -137,6 +138,21 @@ QColor parseColor(const QString &s) {
     return c;
 }
 
+// A number field's limits, unless they leave no room between them (Aegisub drops those)
+bool limited(const fsb::DialogControlData &c) {
+    return (c.has_min || c.has_max) && (c.has_min ? c.min : -DBL_MAX) < (c.has_max ? c.max : DBL_MAX);
+}
+
+// Takes a comma for the point, as typed where the system writes numbers with one
+class PointValidator final : public QDoubleValidator {
+public:
+    using QDoubleValidator::QDoubleValidator;
+    State validate(QString &text, int &pos) const override {
+        text.replace(',', '.');
+        return QDoubleValidator::validate(text, pos);
+    }
+};
+
 QString colorText(const QColor &c, bool alpha) {
     QString s = QString::asprintf("#%02X%02X%02X", c.red(), c.green(), c.blue());
     if (alpha) s += QString::asprintf("%02X", 255 - c.alpha());
@@ -160,22 +176,25 @@ std::vector<QWidget *> scriptControls(const rust::Vec<fsb::DialogControlData> &c
             w = t;
         } else if (cls == "intedit") {
             auto *s = new QSpinBox(parent);
-            s->setRange(c.has_min ? int(c.min) : INT_MIN, c.has_max ? int(c.max) : INT_MAX);
-            s->setValue(int(c.num));
+            const auto whole = [](double v) { return int(std::clamp<double>(v, INT_MIN, INT_MAX)); };
+            const int lo = c.has_min ? whole(c.min) : INT_MIN, hi = c.has_max ? whole(c.max) : INT_MAX;
+            if (lo < hi) s->setRange(lo, hi);
+            else s->setRange(INT_MIN, INT_MAX); // limits that leave no room are none (Aegisub)
+            s->setValue(whole(c.num));
             w = s;
         } else if (cls == "floatedit" && c.step <= 0) {
             // Aegisub: no step (or one below zero) is a plain text field, every digit the value has
             auto *e = new QLineEdit(QString::number(c.num, 'g', 17), parent);
-            auto *v = new QDoubleValidator(e);
+            auto *v = new PointValidator(e);
             v->setLocale(QLocale::c());
-            if (c.has_min) v->setBottom(c.min);
-            if (c.has_max) v->setTop(c.max);
+            if (limited(c)) v->setRange(c.has_min ? c.min : -DBL_MAX, c.has_max ? c.max : DBL_MAX);
             e->setValidator(v);
             w = e;
         } else if (cls == "floatedit") {
             auto *s = new QDoubleSpinBox(parent);
             s->setDecimals(4);
-            s->setRange(c.has_min ? c.min : -1e9, c.has_max ? c.max : 1e9);
+            const bool limits = limited(c);
+            s->setRange(limits && c.has_min ? c.min : -1e9, limits && c.has_max ? c.max : 1e9);
             s->setSingleStep(c.step);
             s->setValue(c.num);
             w = s;
@@ -226,8 +245,14 @@ rust::Vec<fsb::DialogControlData> scriptValues(const rust::Vec<fsb::DialogContro
         fsb::DialogControlData c = controls[i];
         QWidget *w = widgets[i];
         if (auto *e = qobject_cast<QLineEdit *>(w)) {
-            if (fs::q(c.class_name).toLower() == "floatedit") c.num = e->text().toDouble();
-            else c.text = fs::rs(e->text());
+            if (fs::q(c.class_name).toLower() == "floatedit") {
+                bool number = false;
+                double v = e->text().toDouble(&number);
+                if (limited(c)) v = std::clamp(v, c.has_min ? c.min : -DBL_MAX, c.has_max ? c.max : DBL_MAX);
+                if (number) c.num = v; // text that is no number leaves the value there was (Aegisub)
+            } else {
+                c.text = fs::rs(e->text());
+            }
         } else if (auto *t = qobject_cast<QPlainTextEdit *>(w)) c.text = fs::rs(t->toPlainText());
         else if (auto *sb = qobject_cast<QSpinBox *>(w)) c.num = sb->value();
         else if (auto *db = qobject_cast<QDoubleSpinBox *>(w)) c.num = db->value();

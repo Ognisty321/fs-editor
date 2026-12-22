@@ -38,16 +38,11 @@ impl Session {
     }
 
     pub fn set_doubtful(&mut self, rows: &[usize], on: bool) {
-        let rows: Vec<usize> = rows.to_vec();
-        let tl_rows = self.rows.clone();
-        self.edit("Not confirmed", move |d| {
-            // setting doubtful may insert an original event, so walk backwards
-            for &r in rows.iter().rev() {
-                if let Some(&row) = tl_rows.get(r) {
-                    tlmode::set_doubtful(d, row, on);
-                }
-            }
-        });
+        let mut rows: Vec<usize> = rows.to_vec();
+        rows.sort_unstable();
+        rows.dedup();
+        let rows: Vec<_> = rows.iter().filter_map(|&r| self.tl_row(r)).collect();
+        self.edit("Not confirmed", |d| tlmode::set_doubtful_rows(d, &rows, on));
     }
 
     pub fn next_doubtful(&self, from: usize) -> i64 {

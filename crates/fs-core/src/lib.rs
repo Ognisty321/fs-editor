@@ -15,6 +15,7 @@ pub mod keyframes;
 pub mod model;
 pub mod ops;
 pub mod par;
+pub mod perl_regex;
 pub mod syntax;
 pub mod tag_adjust;
 pub mod tags;

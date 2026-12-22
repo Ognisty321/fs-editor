@@ -24,6 +24,14 @@ impl std::error::Error for KeyframeError {}
 
 /// Parse a keyframe file and return the sorted list of keyframe numbers.
 pub fn parse(text: &str) -> Result<Vec<i64>, KeyframeError> {
+    // a list put together by hand need not be in order, and who looks a keyframe up counts on it
+    let mut keyframes = read(text)?;
+    keyframes.sort_unstable();
+    keyframes.dedup();
+    Ok(keyframes)
+}
+
+fn read(text: &str) -> Result<Vec<i64>, KeyframeError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines().map(|l| l.trim_end_matches('\r'));
     let header = lines.next().ok_or(KeyframeError::UnknownFormat)?;
@@ -125,6 +133,9 @@ mod tests {
     fn roundtrip() {
         let k = vec![0, 10, 20, 35];
         assert_eq!(parse(&write(&k)).unwrap(), k);
+        // written by hand, out of order
+        let mixed = "# keyframe format v1\nfps 0\n20\n0\n35\n10\n20\n";
+        assert_eq!(parse(mixed).unwrap(), k);
     }
 
     #[test]

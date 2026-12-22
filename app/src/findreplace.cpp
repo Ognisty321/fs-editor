@@ -242,6 +242,7 @@ void FindDialog::remember(bool replace) {
         st.setValue(key, l);
         box->clear(); // the list shows the new order at once
         box->addItems(l);
+        box->setCurrentText(t); // with no history kept, the list is empty and so was the text looked for
     }
     for (auto [c, key] : options()) st.setValue(key, c->isChecked());
     for (int k = 0; k < 4; ++k)
@@ -307,7 +308,11 @@ void FindDialog::findAll(const QList<TabPanel *> &tabs) {
 
 bool FindDialog::filesReady() {
     const QString dir = m_dir->text().trimmed();
-    if (!ready() || !QFileInfo(dir).isDir()) return false;
+    if (!ready()) return false;
+    if (!QFileInfo(dir).isDir()) {
+        m_main->error(dir.isEmpty() ? tr("Pick the folder to search in") : tr("There is no folder %1").arg(dir));
+        return false;
+    }
     QSettings st;
     st.setValue("find/dir", dir);
     st.setValue("find/filter", m_filter->text());
@@ -463,6 +468,28 @@ public:
 
 QAbstractItemDelegate *matchDelegate(QObject *parent) { return new MatchDelegate(parent); }
 
+QTreeWidgetItem *matchItem(QTreeWidgetItem *file, const fsb::FindMatch &m) {
+    auto *it = new QTreeWidgetItem(file, {QString::number(m.row + 1), fs::q(m.shown)});
+    it->setData(0, Qt::UserRole, qulonglong(m.row));
+    it->setData(0, Qt::UserRole + 1, m.original);
+    it->setData(0, Qt::UserRole + 2, QPoint(int(m.start), int(m.end)));
+    it->setData(0, Qt::UserRole + 3, qulonglong(m.line));
+    it->setData(1, Qt::UserRole, QPoint(int(m.shown_start), int(m.shown_end))); // MatchDelegate's
+    it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+    return it;
+}
+
+fsb::FindMatch matchOf(const QTreeWidgetItem *it) {
+    const QPoint at = it->data(0, Qt::UserRole + 2).toPoint();
+    fsb::FindMatch m;
+    m.row = size_t(it->data(0, Qt::UserRole).toULongLong());
+    m.original = it->data(0, Qt::UserRole + 1).toBool();
+    m.start = size_t(at.x());
+    m.end = size_t(at.y());
+    m.line = it->data(0, Qt::UserRole + 3).toULongLong();
+    return m;
+}
+
 void FindDialog::clearResults() {
     if (!m_results) {
         m_results = new QDialog(m_main);
@@ -513,15 +540,7 @@ void FindDialog::replaceChecked() {
         std::vector<fsb::FindMatch> matches;
         for (int i = 0; i < file->childCount(); ++i) {
             auto *it = file->child(i);
-            if (it->checkState(0) != Qt::Checked) continue;
-            const QPoint at = it->data(1, Qt::UserRole).toPoint();
-            fsb::FindMatch m;
-            m.row = size_t(it->data(0, Qt::UserRole).toULongLong());
-            m.original = it->data(0, Qt::UserRole + 1).toBool();
-            m.start = size_t(at.x());
-            m.end = size_t(at.y());
-            m.text = fs::rs(it->text(1));
-            matches.push_back(std::move(m));
+            if (it->checkState(0) == Qt::Checked) matches.push_back(matchOf(it));
         }
         if (matches.empty()) continue;
         ticked += matches.size();
@@ -577,14 +596,7 @@ void FindDialog::addResults(TabPanel *tab, const QString &title, const QString &
     file->setData(0, Qt::UserRole + 1, path);
     file->setToolTip(0, path);
     m_resultTabs.append(tab);
-    for (const auto &m : found) {
-        auto *it = new QTreeWidgetItem(file, {QString::number(m.row + 1), fs::q(m.text)});
-        it->setData(0, Qt::UserRole, qulonglong(m.row));
-        it->setData(0, Qt::UserRole + 1, m.original);
-        it->setData(1, Qt::UserRole, QPoint(int(m.start), int(m.end)));
-        it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
-        it->setCheckState(0, Qt::Unchecked);
-    }
+    for (const auto &m : found) matchItem(file, m)->setCheckState(0, Qt::Unchecked);
     file->setExpanded(true);
 }
 
@@ -612,14 +624,13 @@ void FindDialog::goToResult(QTreeWidgetItem *item) {
         if (!tab) return;
     }
     m_main->showPanel(tab);
-    const auto row = item->data(0, Qt::UserRole).toULongLong();
-    if (row >= tab->s().row_count()) return; // the file changed since
-    tab->setActive(int(row));
+    const fsb::FindMatch m = matchOf(item);
+    if (m.row >= tab->s().row_count()) return; // the file changed since
+    tab->setActive(int(m.row));
     // the match selected in the edit box, and Find next goes on from it (Kainote)
-    const QPoint at = item->data(1, Qt::UserRole).toPoint();
-    m_hit = {int64_t(row), item->data(0, Qt::UserRole + 1).toBool(), size_t(at.x()), size_t(at.y())};
+    m_hit = {int64_t(m.row), m.original, m.start, m.end};
     m_hitTab = tab;
-    if (spec(nullptr).field == 0) tab->edit()->selectText(at.x(), at.y() - at.x(), m_hit.original);
+    if (spec(nullptr).field == 0) tab->edit()->selectText(int(m.start), int(m.end - m.start), m.original);
 }
 
 // Aegisub's: match by match through the lines, each shown selected in the line's text

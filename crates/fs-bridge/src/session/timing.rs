@@ -87,8 +87,12 @@ impl Session {
         active: usize,
         styles: &[String],
     ) -> Vec<usize> {
+        // of every row but its start or its style: a whole [`Row`](crate::ffi::Row) of each is
+        // its text copied, counted and hashed
         let n = self.rows.len();
-        let start_of = |r: usize| self.row(r).start;
+        let facts = self.facts();
+        let start_of = |r: usize| facts.get(r).map_or(Time(0), |f| f.start);
+        let events = self.ed.doc.events();
         let first = selected.iter().copied().min();
         match lines {
             1 => selected.to_vec(),
@@ -102,7 +106,7 @@ impl Session {
                 (0..n).filter(|&r| start_of(r) <= t).collect()
             }
             5 => (0..n)
-                .filter(|&r| styles.contains(&self.row(r).style))
+                .filter(|&r| styles.contains(&events[self.rows[r].main()].event.style))
                 .collect(),
             _ => (0..n).collect(),
         }

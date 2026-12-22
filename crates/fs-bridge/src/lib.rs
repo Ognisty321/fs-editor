@@ -60,7 +60,10 @@ pub mod ffi {
     /// What the grid needs to size its columns, without fetching every row.
     #[derive(Debug, Clone, Default)]
     struct ColumnInfo {
-        any_layer: bool,
+        /// Characters of the longest layer number, 0 when every layer is 0.
+        layer_len: usize,
+        /// Digits of the hours of the latest time, at least 1.
+        hour_len: usize,
         any_margin_l: bool,
         any_margin_r: bool,
         any_margin_v: bool,
@@ -84,6 +87,22 @@ pub mod ffi {
         video_file: String,
         audio_file: String,
         keyframes_file: String,
+    }
+
+    /// A line of a file that did not read as it should: 0 a second section with the header `what`,
+    /// 1 not a `Key: value` line, 2 of the unknown kind `what` (these stay in the file, unused),
+    /// 3 a style and 4 an event with fewer fields than Format.
+    #[derive(Debug, Clone, PartialEq)]
+    struct LoadProblem {
+        line: usize,
+        kind: u8,
+        what: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct LoadProblems {
+        count: usize,
+        first: Vec<LoadProblem>,
     }
 
     /// Kainote's conversion settings. To ASS from another format: the resolution (when both are
@@ -225,15 +244,20 @@ pub mod ffi {
         case_rule: u8,
     }
 
-    /// One match of Find all (Kainote's results list): where it is, as [`FindHit`], and the
-    /// field it is in.
+    /// One match of Find all (Kainote's results list): where it is, as [`FindHit`], and
+    /// what the list shows of the field it is in.
     #[derive(Debug, Clone, Default, PartialEq)]
     struct FindMatch {
         row: usize,
         original: bool,
         start: usize,
         end: usize,
-        text: String,
+        /// The field as the search saw it, to tell whether it changed since.
+        line: u64,
+        /// The field, or of a long one the part around the match, and where the match is in it.
+        shown: String,
+        shown_start: usize,
+        shown_end: usize,
     }
 
     /// A match Find next shows: in row `row` (-1: none), in a translation row's original or in
@@ -662,6 +686,7 @@ pub mod ffi {
         fn selected_rows(self: &Session) -> Vec<usize>;
         fn selected_active(self: &Session) -> i64;
         fn file_info(self: &Session) -> FileInfo;
+        fn load_problems(self: &Session, max: usize) -> LoadProblems;
         /// Edits with the same non-empty `amend` make one undo step.
         fn set_info_value(self: &mut Session, key: &str, value: &str, amend: &str);
         fn set_project_value(self: &mut Session, key: &str, value: &str);
@@ -815,6 +840,8 @@ pub mod ffi {
         fn undo_description(self: &Session) -> String;
         fn redo_description(self: &Session) -> String;
         fn undo_to(self: &mut Session, steps: usize);
+        /// The lines as last saved, undone or redone to; false when they are not in the history.
+        fn undo_to_saved(self: &mut Session) -> bool;
 
         fn styles(self: &Session) -> Vec<StyleData>;
         fn attachments(self: &Session) -> Vec<AttachmentRow>;
@@ -1128,6 +1155,8 @@ pub mod ffi {
             avs_sample_rate: i32,
             avs_downmixer: &str,
         );
+        /// Whether opening the file runs it: an .avs or .vpy script, which can do all its user can.
+        fn is_media_script(path: &str) -> bool;
         /// Aegisub's CleanCache of the index files in `dir` on a thread of its own: the ones used
         /// longest ago go until at most `max_files` (0: any number) of `max_mb` in all are left;
         /// those of `used`, the media file just opened, count as used now.
@@ -1167,7 +1196,7 @@ pub mod ffi {
         /// Where the range playing stops (a marker dragged while it plays).
         fn set_end_ms(self: &Audio, end_ms: i64);
         fn position_ms(self: &Audio) -> i64;
-        fn set_volume(self: &Audio, v: f32);
+        fn set_volume(self: &mut Audio, v: f32);
 
         type KanjiTimer;
         fn new_kanji_timer() -> Box<KanjiTimer>;
@@ -1310,11 +1339,11 @@ fn fmt_time(ms: i64) -> String {
     fs_core::Time(ms).to_ass()
 }
 
-/// Accepts `h:mm:ss.cc`, `h:mm:ss,mmm` and offsets like `1.5s`; -1 if invalid.
 fn attachment_file_name(name: &str) -> String {
     fs_core::attachments::file_name(name)
 }
 
+/// Accepts `h:mm:ss.cc`, `h:mm:ss,mmm` and offsets like `1.5s`; -1 if invalid.
 fn parse_time(s: &str) -> i64 {
     let s = s.trim();
     fs_core::Time::parse_ass(s)
@@ -1369,8 +1398,15 @@ fn without_plain_text(s: &str) -> String {
     fs_core::tags::without_plain_text(s)
 }
 
+/// A keyframe or timecode file's text: only the header and the numbers count, so a comment or a
+/// file name in another charset is no reason to refuse it.
+fn read_numbers(path: &str) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn load_keyframes(path: &str) -> Result<Vec<i64>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let text = read_numbers(path)?;
     fs_core::keyframes::parse(&text).map_err(|e| format!("{path}: {e}"))
 }
 
@@ -1380,7 +1416,7 @@ fn save_keyframes(path: &str, keyframes: &[i64]) -> Result<(), String> {
 
 fn load_timecodes(path: &str, frames: i64) -> Result<Vec<i64>, String> {
     use fs_core::vfr::TimeType;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let text = read_numbers(path)?;
     let f = fs_core::vfr::Framerate::parse_timecodes(&text).map_err(|e| format!("{path}: {e}"))?;
     Ok((0..=frames.max(0))
         .map(|n| f.time_at_frame(n, TimeType::Exact))
@@ -1474,6 +1510,10 @@ fn set_audio_delay(ms: i64) {
 
 fn set_audio_stereo(on: bool) {
     media::set_audio_stereo(on);
+}
+
+fn is_media_script(path: &str) -> bool {
+    fs_media::script_kind(std::path::Path::new(path)).is_some()
 }
 
 fn set_script_options(

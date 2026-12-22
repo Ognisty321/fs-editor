@@ -3,6 +3,7 @@
 #pragma once
 
 #include "bridge.h"
+#include "dialogutil.h"
 
 #include <QAbstractScrollArea>
 #include <QCache>
@@ -128,6 +129,7 @@ private:
     bool m_centerActive = false;
     bool m_byHand = false;      // in the grid's own mouse or key handler
     int m_marker = -1;
+    WheelNotches m_wheel;
     int m_anchor = 0;
     int m_dragFrom = -1;         // Alt+drag moving rows
     int m_selectTo = -1;         // the row a left-button drag selects to

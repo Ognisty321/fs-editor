@@ -44,6 +44,7 @@ public:
     // the video and stream openEmbedded loaded, till other subtitles replace them (index -1: none)
     QPair<QString, int> embedded() const { return m_embedded; }
     void importStyles(bool plainText);
+    void logProblems(const QString &name);
     bool save(const QString &path = {});
     bool saveTranslation(const QString &path);
     // Drop the subtitles, keep video and audio (Kainote "Remove subtitles from the editor").
@@ -83,6 +84,9 @@ public:
     void openDummyVideo(const QString &spec); // VideoBox::openDummy's
     void openAudio(const QString &path);
     void openBlankAudio(qint64 ms, bool noise = false);
+    // whether the scripts (.avs, .vpy) among files a subtitle file brings may run, or a session file
+    // with bySession; asks when there are any
+    bool trustScripts(const QStringList &files, bool bySession = false);
     void closeAudio();
     void closeVideo();
     QString keyframesPath() const { return m_keyframesPath; } // empty: the video's own
@@ -135,6 +139,7 @@ private:
     void matchResolution();
     void matchMatrix();    // Aegisub's update_ycbcr_matrix
     void matchLayoutRes(); // Aegisub's update_layout_res
+    void noteAudio();
     bool untouched();      // the starting document, nothing written yet
 
     MainWindow *m_main;

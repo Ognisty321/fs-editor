@@ -253,7 +253,7 @@ void Grid::layoutColumns() {
         m_cols.push_back(c);
         m_widths.push_back(w);
     };
-    const int timeW = fm.horizontalAdvance("0:00:00.00") + 2 * Pad;
+    const int timeW = fm.horizontalAdvance(QString(std::max(1, int(m_colInfo.hour_len)), '0') + ":00:00.00") + 2 * Pad;
     add(Num, fm.horizontalAdvance(QString::number(m_tab->s().row_count() + 1)) + 3 * Pad + 4);
     if (fmt == "TMP") {
         add(Start, timeW);
@@ -270,7 +270,7 @@ void Grid::layoutColumns() {
             for (const auto &v : values) w = std::max(w, fm.horizontalAdvance(fs::q(v)));
             return std::min(w, cap) + 2 * Pad;
         };
-        if (ci.any_layer) add(Layer, fm.horizontalAdvance("00") + 3 * Pad);
+        if (ci.layer_len) add(Layer, fm.horizontalAdvance(QString(std::max(2, int(ci.layer_len)), '0')) + 3 * Pad);
         add(Start, timeW);
         add(End, timeW);
         add(Style, maxw(ci.styles, 160));
@@ -676,7 +676,7 @@ void Grid::treeMenu(const QPoint &global, size_t row) {
 }
 
 void Grid::wheelEvent(QWheelEvent *e) {
-    verticalScrollBar()->setValue(verticalScrollBar()->value() - e->angleDelta().y() / 120 * 3);
+    verticalScrollBar()->setValue(verticalScrollBar()->value() - m_wheel.take(e->angleDelta().y(), 40)); // three rows a notch
 }
 
 void Grid::moveSelection(int delta) {

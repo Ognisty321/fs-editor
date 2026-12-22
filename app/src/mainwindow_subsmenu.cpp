@@ -238,6 +238,11 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
         d->show();
     });
     add("spellChecker", tr("Spell checker..."), {}, subs, [=, this] {
+        // one, as Aegisub's: another would go through the same words beside it
+        if (auto *open = findChild<SpellCheckDialog *>()) {
+            if (open->tab() == tab()) return open->raise(), open->activateWindow();
+            open->close();
+        }
         auto *d = new SpellCheckDialog(this, tab());
         if (d->findNext()) d->show();
     });

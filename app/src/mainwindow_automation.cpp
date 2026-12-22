@@ -225,6 +225,7 @@ void MainWindow::watchScripts() {
     if (!files.isEmpty()) m_scriptWatch->addPaths(files);
 }
 
+// Aegisub's Automation Manager: G(lobal, autoload) / L(oaded by hand) scripts, failed ones in red.
 void MainWindow::automationManager() {
     ensureAutoload();
     QDialog d(this);

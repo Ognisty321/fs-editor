@@ -220,6 +220,33 @@ pub fn set_doubtful(doc: &mut Document, row: TlRow, doubtful: bool) -> TlRow {
     row
 }
 
+/// [`set_doubtful`] of many rows (ascending, distinct) in one pass, the translations the
+/// untranslated ones get put in together.
+pub fn set_doubtful_rows(doc: &mut Document, rows: &[TlRow], doubtful: bool) {
+    let mut at: Vec<usize> = Vec::with_capacity(rows.len());
+    if doubtful {
+        let texts: Vec<String> = (rows.iter())
+            .map(|&r| translation_text(doc, r).to_string())
+            .collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        at.extend((set_translations(doc, rows, &texts).iter()).filter_map(|r| r.translation));
+    } else {
+        at.extend(rows.iter().filter_map(|r| r.translation));
+    }
+    doc.map_events(&at, |_, _, ev| {
+        let base = strip_doubtful(&ev.effect);
+        let effect = if doubtful {
+            format!("{base}{DOUBTFUL_MARK}")
+        } else {
+            base.to_string()
+        };
+        (effect != ev.effect).then(|| Event {
+            effect,
+            ..ev.clone()
+        })
+    });
+}
+
 /// Next row (after `from`) that is doubtful.
 pub fn next_doubtful(doc: &Document, from: usize) -> Option<usize> {
     let rs = rows(doc);
@@ -609,5 +636,32 @@ mod tests {
         assert_eq!(p, vec!["[bookmark]", "[hidden]"]);
         assert_eq!(a, "Kaito");
         assert_eq!(join_actor(&p, a), "[bookmark][hidden]Kaito");
+    }
+
+    #[test]
+    fn doubtful_rows_at_once_as_one_by_one() {
+        let lines: String = (0..700)
+            .map(|i| format!("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,l{i}\n"))
+            .collect();
+        let mut one = Document::parse(&format!(
+            "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{lines}"
+        ));
+        enable(&mut one);
+        for i in (0..700).step_by(3).rev() {
+            let r = rows(&one)[i];
+            set_translation(&mut one, r, &format!("t{i}"));
+        }
+        let mut many = one.clone();
+        for on in [true, false] {
+            let picked: Vec<TlRow> = rows(&one).into_iter().step_by(2).collect();
+            for &r in picked.iter().rev() {
+                set_doubtful(&mut one, r, on);
+            }
+            set_doubtful_rows(&mut many, &picked, on);
+            let events = |d: &Document| -> Vec<Event> {
+                d.events().iter().map(|e| e.event.clone()).collect()
+            };
+            assert_eq!(events(&one), events(&many));
+        }
     }
 }

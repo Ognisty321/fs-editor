@@ -23,8 +23,8 @@ void MainWindow::buildEditMenu(Menus &menus) {
 
     auto *edit = menus.edit = barMenu(tr("&Edit"));
     add("undo", tr("Undo"), QKeySequence("Ctrl+Z"), edit, [=] { tab()->undo(); });
-    add("undoToSave", tr("Undo to last save"), {}, edit, [=] {
-        for (int guard = 0; tab()->modified() && tab()->s().can_undo() && guard < 100000; ++guard) tab()->s().undo();
+    add("undoToSave", tr("Undo to last save"), {}, edit, [=, this] {
+        if (!tab()->s().undo_to_saved()) return status(tr("The lines as last saved are not in the history any more"));
         tab()->reselect();
     });
     add("redo", tr("Redo"), QKeySequence("Ctrl+Y"), edit, [=] { tab()->redo(); });

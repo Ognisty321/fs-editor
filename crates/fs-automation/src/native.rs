@@ -5,7 +5,7 @@
 //! Strings returned as `char*` are allocated with the C runtime's `malloc`
 //! because the Lua side releases them with `ffi.C.free`.
 
-use crate::regex::{self, Regex};
+use fs_core::perl_regex::{self as regex, Regex};
 use libc::{c_char, c_int, c_void, size_t};
 use mlua::{LightUserData, Lua, Result, Table, Value};
 use std::ffi::CStr;

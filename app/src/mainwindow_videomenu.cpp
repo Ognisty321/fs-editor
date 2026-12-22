@@ -274,6 +274,7 @@ void MainWindow::buildVideoMenu(Menus &menus) {
         time->setMs(v->time(), v->frame());
         frame->setValue(int(v->frame()));
         connect(time, &TimeEdit::edited, frame, [=] {
+            const QSignalBlocker quiet(frame); // the time stays as it is being typed
             if (time->ms() >= 0) frame->setValue(int(v->frameAt(time->ms())));
         });
         connect(frame, &QSpinBox::valueChanged, time, [=](int n) { time->setMs(v->timeAt(n), n); });
@@ -300,14 +301,13 @@ void MainWindow::buildVideoMenu(Menus &menus) {
         const int g = std::gcd(i.width, i.height);
         QMessageBox::information(
             this, tr("Video details"),
+            // all at once: a "%2" in the file's name is not a place for the next one
             tr("File name: %1\nFPS: %2%3\nResolution: %4x%5 (%6:%7)\nPixel aspect: %8:%9\nLength: %10 frames (%11)\nDecoder: BestSource\nColor matrix: %12")
-                .arg(QFileInfo(v->path()).fileName())
-                .arg(i.fps, 0, 'f', 3)
-                .arg(i.vfr ? tr(" (variable)") : QString())
-                .arg(i.width).arg(i.height).arg(i.width / std::max(1, g)).arg(i.height / std::max(1, g))
-                .arg(i.sar_num).arg(i.sar_den)
-                .arg(i.frames).arg(fs::fmtTime(i.duration_ms))
-                .arg((i.untagged ? tr("untagged (guessed %1)").arg(fs::q(i.best_matrix)) : fs::q(i.matrix).isEmpty() ? tr("unknown") : fs::q(i.matrix)) +
+                .arg(QFileInfo(v->path()).fileName(), QString::number(i.fps, 'f', 3), i.vfr ? tr(" (variable)") : QString(),
+                     QString::number(i.width), QString::number(i.height), QString::number(i.width / std::max(1, g)),
+                     QString::number(i.height / std::max(1, g)), QString::number(i.sar_num), QString::number(i.sar_den),
+                     QString::number(i.frames), fs::fmtTime(i.duration_ms),
+                     (i.untagged ? tr("untagged (guessed %1)").arg(fs::q(i.best_matrix)) : fs::q(i.matrix).isEmpty() ? tr("unknown") : fs::q(i.matrix)) +
                      (i.hdr ? tr(", HDR/WCG") : QString())));
     });
     add("audioToVideo", tr("Set audio position to video time"), {}, video,

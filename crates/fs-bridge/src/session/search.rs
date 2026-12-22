@@ -1,6 +1,9 @@
 //! The grid's filter, Find and Replace, the search results' ticked replacements and the
 //! multireplacer's rules.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+
 use fs_core::ops::{self, Field, Rows, TextMatcher};
 use fs_core::tlmode;
 
@@ -242,20 +245,22 @@ impl Session {
             let text = reps[rule]
                 .matcher
                 .field_value(self.ed.doc.event(e).unwrap());
-            if text != first.text {
+            if fingerprint(text) != first.line {
                 continue;
             }
             // each match as the search found it in the field's text (its groups, its context), the
             // last first; one overlapping a match replaced after it is left
             let mut new = text.to_string();
             let mut before = usize::MAX;
+            let bytes = utf16_places(text);
+            let byte = |pos: usize| bytes.get(pos).copied().unwrap_or(text.len());
             for &(x, r) in field {
-                let at = byte_at(text, x.start)..byte_at(text, x.end);
+                let at = byte(x.start)..byte(x.end);
                 if at.end > before {
                     continue;
                 }
-                if let Some((t, end)) = reps[r].replace_one(text, at.clone()) {
-                    new.replace_range(at.clone(), &t[at.start..end]);
+                if let Some(t) = reps[r].replacement_at(text, at.clone()) {
+                    new.replace_range(at.clone(), &t);
                     before = at.start;
                     count += 1;
                 }
@@ -307,25 +312,30 @@ impl Session {
         for r in self.find_all(spec)? {
             for (e, original) in self.search_events(spec, r) {
                 let text = m.field_value(self.ed.doc.event(e).unwrap());
-                let mut from = 0;
-                while let Some(at) = m.find_at(text, from) {
+                let line = fingerprint(text);
+                // the match before: its start in bytes and in UTF-16
+                let mut last = (0, 0);
+                m.matches(text, |at| {
                     if out.len() == max {
-                        return Ok(out);
+                        return false;
                     }
-                    let start = utf16_len(&text[..at.start]);
+                    let start = last.1 + utf16_len(&text[last.0..at.start]);
+                    last = (at.start, start);
+                    let (shown, shown_start, shown_end) = excerpt(text, at.clone());
                     out.push(FindMatch {
                         row: r,
                         original,
                         start,
-                        end: start + utf16_len(&text[at.clone()]),
-                        text: text.into(),
+                        end: start + utf16_len(&text[at]),
+                        line,
+                        shown,
+                        shown_start,
+                        shown_end,
                     });
-                    // an empty match (^, \b) is passed by a character
-                    from = match text[at.end..].chars().next() {
-                        Some(c) if at.is_empty() => at.end + c.len_utf8(),
-                        None if at.is_empty() => break,
-                        _ => at.end,
-                    };
+                    true
+                });
+                if out.len() == max {
+                    return Ok(out);
                 }
             }
         }
@@ -414,6 +424,51 @@ fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
 
+/// [`byte_at`] of every UTF-16 position in `s`, for many of them.
+fn utf16_places(s: &str) -> Vec<usize> {
+    let mut out = Vec::with_capacity(s.len());
+    for (i, c) in s.char_indices() {
+        out.push(i);
+        if c.len_utf16() == 2 {
+            out.push(i + c.len_utf8());
+        }
+    }
+    out
+}
+
+/// A text by its hash: a search that finds thousands of matches in a line of a hundred
+/// kilobytes does not keep the line with each.
+fn fingerprint(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// What the results show of `text` for its match `at`, and where the match is in that, in
+/// UTF-16: all of it, or of a long one (a drawing, a wall of tags) the part from a little before
+/// the match on, so the match is in view.
+fn excerpt(text: &str, at: Range<usize>) -> (String, usize, usize) {
+    const LONG: usize = 400;
+    const BEFORE: usize = 60;
+    let (a, b) = if text.len() <= LONG {
+        (0, text.len())
+    } else {
+        let a = text.floor_char_boundary(at.start.saturating_sub(BEFORE));
+        (a, text.floor_char_boundary(a + LONG))
+    };
+    let mut out = String::with_capacity(b - a + 6);
+    if a > 0 {
+        out.push('…');
+    }
+    let start = utf16_len(&out) + utf16_len(&text[a..at.start]);
+    out.push_str(&text[a..b]);
+    if b < text.len() {
+        out.push('…');
+    }
+    let end = start + utf16_len(&text[at.start..at.end.min(b)]);
+    (out, start, end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +548,60 @@ mod tests {
         assert_eq!(at("e", false, 9), [(0, 2, 3), (2, 3, 4), (2, 4, 5)]);
         assert_eq!(at("e", false, 2), [(0, 2, 3), (2, 3, 4)]);
         assert_eq!(at("$", true, 9), [(0, 3, 3), (1, 3, 3), (2, 5, 5)]);
+    }
+
+    #[test]
+    fn matches_in_a_long_line_show_a_part_of_it() {
+        let mut s = session(ASS);
+        // 40,000 matches among characters of one and two UTF-16 units
+        let long = "ą1𝕏1 ".repeat(20_000);
+        s.set_texts(&[1], std::slice::from_ref(&long), "x");
+        let one = FindSpec {
+            pattern: "1".into(),
+            replacement: "22".into(),
+            ..Default::default()
+        };
+        let found = s.find_matches(&one, 20_000).unwrap();
+        assert_eq!(found.len(), 20_000);
+        let units: Vec<u16> = long.encode_utf16().collect();
+        for m in &found {
+            assert_eq!(units[m.start..m.end], [u16::from(b'1')]);
+            let shown: Vec<u16> = m.shown.encode_utf16().collect();
+            assert_eq!(shown[m.shown_start..m.shown_end], [u16::from(b'1')]);
+            assert!(shown.len() < 410 && m.shown.ends_with('…'));
+        }
+        assert_eq!(found[0].shown_start, 1);
+        assert!(found[9_999].shown.starts_with('…'));
+        // every third ticked, in one go
+        let ticked: Vec<FindMatch> = found.iter().step_by(3).cloned().collect();
+        assert_eq!(s.replace_matches(&one, &ticked), Ok(ticked.len()));
+        let mut k = 0;
+        let want: String = (long.chars())
+            .map(|c| match c {
+                '1' => {
+                    k += 1;
+                    match (k - 1) % 3 == 0 && k <= 20_000 {
+                        true => "22".to_string(),
+                        false => "1".to_string(),
+                    }
+                }
+                c => c.to_string(),
+            })
+            .collect();
+        assert_eq!(s.row(1).text, want);
+        // the line is another one now: what was found in it before is left
+        assert_eq!(s.replace_matches(&one, &ticked), Ok(0));
+        // a match longer than what is shown
+        let all = FindSpec {
+            pattern: ".+".into(),
+            regex: true,
+            rows: vec![1],
+            ..Default::default()
+        };
+        let m = &s.find_matches(&all, 9).unwrap()[0];
+        assert_eq!(m.shown_start, 0);
+        assert_eq!(m.shown_end + 1, utf16_len(&m.shown));
+        assert_eq!(m.end, utf16_len(&want));
     }
 
     #[test]

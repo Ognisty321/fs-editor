@@ -9,8 +9,7 @@ use fs_core::{Color, Document};
 use super::Session;
 use crate::ffi::StyleData;
 
-/// The syllables `text` would have on a line from `start` to `end` (a proposed split, before it
-/// is written).
+/// What a style catalog's lines are read and written under.
 pub(super) const CATALOG_HEAD: &str = "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n";
 
 impl Session {
@@ -18,9 +17,7 @@ impl Session {
         self.ed.doc.styles().map(style_data).collect()
     }
 
-    /// Replace style `index`, or add a new one when `index < 0`. Renaming
-    /// updates the lines that used the old name.
-    /// A rename moves the lines, the `\r` tags and the translation style's name along when
+    /// Replace style `index`, or add a new one when `index < 0`. A rename moves the lines, the `\r` tags and the translation style's name along when
     /// `rename_lines` (Aegisub asks).
     pub fn set_style(&mut self, index: i64, style: &StyleData, rename_lines: bool) {
         let style = style.clone();
@@ -87,7 +84,7 @@ impl Session {
         n
     }
 
-    /// Delete styles no line uses; returns their names (no undo step when none).
+    /// Whether a line, a `\r` tag or the translation style's name refers to the style.
     pub fn style_in_use(&self, name: &str) -> bool {
         let d = &self.ed.doc;
         tlmode::tl_style(d).as_deref() == Some(name)
@@ -97,6 +94,7 @@ impl Session {
             })
     }
 
+    /// Delete styles no line uses; returns their names (no undo step when none).
     pub fn clean_styles(&mut self) -> Vec<String> {
         let mut probe = self.ed.doc.clone();
         if ops::remove_unused_styles(&mut probe).is_empty() {
@@ -164,6 +162,9 @@ fn style_data(s: &Style) -> StyleData {
 /// `\r<old>` inside override blocks becomes `\r<new>` (Aegisub's StyleRenamer); None when nothing changed.
 fn rename_reset_tags(text: &str, old: &str, new: &str) -> Option<String> {
     let needle = format!("\\r{old}");
+    if !text.contains(&needle) {
+        return None; // nearly every line: no need to go through it
+    }
     let (mut out, mut depth, mut changed, mut i) = (String::with_capacity(text.len()), 0, false, 0);
     while i < text.len() {
         let rest = &text[i..];

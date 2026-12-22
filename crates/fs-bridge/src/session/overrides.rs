@@ -1,7 +1,6 @@
 //! Override tags written by the visual tools, the all-tags tool and Hydra.
 
-use fs_core::Document;
-use fs_core::ops::{self, Rows};
+use fs_core::ops;
 use fs_core::tags::{self, Line, Tag};
 
 use super::Session;
@@ -28,24 +27,20 @@ impl Session {
         let evs = self.main_events(rows);
         let new = tags::parse_tags(tags_text);
         self.edit_amend(amend, "Visual typesetting", move |d| {
-            for e in evs {
-                put_line_tags(d, e, &new);
-            }
+            d.map_texts(&evs, |_, _, ev| Some(with_line_tags(&ev.text, &new)));
         });
     }
 
     /// [`set_tags`](Self::set_tags) with each row's own tags (`tags_texts[i]` for `rows[i]`), in
     /// one edit: a drag of many lines is one change per mouse move, not one per line.
     pub fn set_each_tags(&mut self, rows: &[usize], tags_texts: &[String], amend: &str) {
-        let jobs: Vec<(usize, Vec<Tag>)> = rows
+        let (evs, new): (Vec<usize>, Vec<Vec<Tag>>) = rows
             .iter()
             .zip(tags_texts)
             .filter_map(|(&r, t)| Some((self.tl_row(r)?.main(), tags::parse_tags(t))))
-            .collect();
+            .unzip();
         self.edit_amend(amend, "Visual typesetting", move |d| {
-            for (e, new) in &jobs {
-                put_line_tags(d, *e, new);
-            }
+            d.map_texts(&evs, |_, k, ev| Some(with_line_tags(&ev.text, &new[k])));
         });
     }
 
@@ -84,15 +79,12 @@ impl Session {
             .collect();
         self.edit_amend(amend, "Change tags", move |d| {
             let n = evs.len().min(base.len());
-            for (k, &e) in evs.iter().take(n).enumerate() {
-                let style = d.style(&d.event(e).unwrap().style).cloned();
-                let text = changes.iter().fold(base[k].clone(), |text, (tag, delta)| {
-                    adjust_tag(&text, style.as_ref(), tag, mode, &[*delta], k, n)
-                });
-                if d.event(e).unwrap().text != text {
-                    d.event_mut(e).unwrap().text = text;
-                }
-            }
+            d.map_texts(&evs[..n], |d, k, ev| {
+                let style = d.style(&ev.style);
+                Some(changes.iter().fold(base[k].clone(), |text, (tag, delta)| {
+                    adjust_tag(&text, style, tag, mode, &[*delta], k, n)
+                }))
+            });
         });
     }
 
@@ -121,15 +113,11 @@ impl Session {
         let at = (sel_from >= 0).then(|| (sel_from as usize, sel_to.max(sel_from) as usize));
         self.edit_amend(amend, "Change tags", move |d| {
             let n = evs.len().min(base.len());
-            for (k, &e) in evs.iter().take(n).enumerate() {
-                let ev = d.event(e).unwrap();
-                let style = d.style(&ev.style).cloned();
+            d.map_texts(&evs[..n], |d, k, ev| {
                 let mut text = base[k].clone();
                 if tag == "pos" && mode != 7 {
                     // a line without \pos moves from where it is shown (Kainote)
-                    let mut placed = ev.clone();
-                    placed.text = text.clone();
-                    let v = crate::visual::of_event(d, &placed);
+                    let v = crate::visual::of_event(d, &ev.with_text(text.clone()));
                     text = ops::transform_place(&text, &|x, y| (x, y), false, (v.x, v.y));
                 }
                 let (how, by) = match mode {
@@ -149,7 +137,7 @@ impl Session {
                     ),
                     7 => (
                         TagAdjust::Insert {
-                            at: at.filter(|_| Some(e) == active),
+                            at: at.filter(|_| Some(evs[k]) == active),
                         },
                         values.clone(),
                     ),
@@ -162,11 +150,8 @@ impl Session {
                     ),
                     _ => (TagAdjust::Add, delta.clone()),
                 };
-                let text = adjust_tag(&text, style.as_ref(), &tag, how, &by, k, n);
-                if d.event(e).unwrap().text != text {
-                    d.event_mut(e).unwrap().text = text;
-                }
-            }
+                Some(adjust_tag(&text, d.style(&ev.style), &tag, how, &by, k, n))
+            });
         });
     }
 
@@ -203,14 +188,11 @@ impl Session {
                 let (dx, dy) = ((x - cx) * sx, (y - cy) * sy);
                 (cx + dx * c + dy * s, cy - dx * s + dy * c)
             };
-            for e in evs {
-                let ev = d.event(e).unwrap();
+            d.map_texts(&evs, |d, _, ev| {
                 let v = crate::visual::of_event(d, ev);
-                let text = fs_core::ops::transform_place(&ev.text, &f, turn != 0.0, (v.x, v.y));
-                if text != ev.text {
-                    d.event_mut(e).unwrap().text = text;
-                }
-            }
+                let place = (v.x, v.y);
+                Some(ops::transform_place(&ev.text, &f, turn != 0.0, place))
+            });
         });
     }
 
@@ -220,14 +202,11 @@ impl Session {
         let names: Vec<String> = names.split(',').map(|s| s.trim().to_string()).collect();
         self.edit_amend(amend, "Visual typesetting", move |d| {
             let n: Vec<&str> = names.iter().map(String::as_str).collect();
-            for e in evs {
-                let mut line = Line::parse(&d.event(e).unwrap().text);
+            d.map_texts(&evs, |_, _, ev| {
+                let mut line = Line::parse(&ev.text);
                 line.remove_tags(&n);
-                let text = line.to_text();
-                if d.event(e).unwrap().text != text {
-                    d.event_mut(e).unwrap().text = text;
-                }
-            }
+                Some(line.to_text())
+            });
         });
     }
 
@@ -281,53 +260,48 @@ impl Session {
             drawing: what & 16 != 0,
             org: what & 32 != 0,
         };
+        let rest = ops::MoveTargets {
+            drawing: false,
+            ..what
+        };
+        // drawing points are in the line's units: the screen step unturned by \frz, unscaled
+        let only = ops::MoveTargets {
+            pos: false,
+            move_start: false,
+            move_end: false,
+            clip: false,
+            drawing: true,
+            org: false,
+        };
         self.edit_amend(amend, "Shift positions", move |d| {
-            for (e, text) in from {
-                if let Some(ev) = d.event_mut(e) {
-                    ev.text = text;
+            let at: Vec<usize> = from.iter().map(|f| f.0).collect();
+            d.map_texts(&at, |d, k, ev| {
+                let mut line = Line::parse(&from[k].1);
+                let drawn = |b: &tags::Block| matches!(b, tags::Block::Drawing { .. });
+                if what.drawing && line.blocks.iter().any(drawn) {
+                    let v = crate::visual::of_event(d, &ev.with_text(from[k].1.clone()));
+                    // at a scale of 0 nothing is shown
+                    if v.fscx != 0.0 && v.fscy != 0.0 {
+                        let (s, c) = v.frz.to_radians().sin_cos();
+                        let (x, y) = (dx * c - dy * s, dx * s + dy * c);
+                        let (x, y) = (x * 100.0 / v.fscx, y * 100.0 / v.fscy);
+                        ops::translate_line(&mut line, x, y, only);
+                    }
                 }
-            }
-            let rest = ops::MoveTargets {
-                drawing: false,
-                ..what
-            };
-            ops::translate_positions(d, &Rows::Selected(evs.clone()), dx, dy, rest);
-            if !what.drawing {
-                return;
-            }
-            // drawing points are in the line's units: the screen step unturned by \frz, unscaled
-            let only = ops::MoveTargets {
-                pos: false,
-                move_start: false,
-                move_end: false,
-                clip: false,
-                drawing: true,
-                org: false,
-            };
-            for e in evs {
-                let v = crate::visual::of_event(d, d.event(e).unwrap());
-                if v.fscx == 0.0 || v.fscy == 0.0 {
-                    continue; // nothing is shown
-                }
-                let (s, c) = v.frz.to_radians().sin_cos();
-                let (x, y) = (dx * c - dy * s, dx * s + dy * c);
-                let (x, y) = (x * 100.0 / v.fscx, y * 100.0 / v.fscy);
-                ops::translate_positions(d, &Rows::Selected(vec![e]), x, y, only);
-            }
+                ops::translate_line(&mut line, dx, dy, rest);
+                Some(line.to_text())
+            });
         });
     }
 }
 
-/// Set line tags (\pos, \clip…) in the event's first block, leaving an unchanged text alone.
-fn put_line_tags(d: &mut Document, e: usize, new: &[Tag]) {
-    let mut line = Line::parse(&d.event(e).unwrap().text);
+/// `text` with line tags (\pos, \clip…) set in its first block.
+fn with_line_tags(text: &str, new: &[Tag]) -> String {
+    let mut line = Line::parse(text);
     for t in new {
         line.set_line_tag(t.clone());
     }
-    let text = line.to_text();
-    if d.event(e).unwrap().text != text {
-        d.event_mut(e).unwrap().text = text;
-    }
+    line.to_text()
 }
 
 #[cfg(test)]

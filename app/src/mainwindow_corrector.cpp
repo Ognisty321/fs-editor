@@ -29,7 +29,6 @@
 #include <utility>
 #include <vector>
 
-// Aegisub's Automation Manager: G(lobal, autoload) / L(oaded by hand) scripts, failed ones in red.
 // Kainote's multireplacer (its minor error corrector): the regex rules ticked replaced in the lines
 // chosen of this tab or every tab, one undo step per tab, or their matches listed first to tick the
 // ones to replace. Rules live in corrector/rules, each with the case it writes its replacement in.
@@ -307,13 +306,9 @@ void MainWindow::correctErrors() {
             file->setData(0, Qt::UserRole, int(found->size()));
             file->setToolTip(0, t->path());
             for (const auto &h : hits) {
-                auto *it = new QTreeWidgetItem(file, {QString::number(h.m.row + 1), fs::q(h.m.text),
-                                                      list->topLevelItem(ruleRows[h.rule])->text(0)});
-                it->setData(0, Qt::UserRole, qulonglong(h.m.row));
-                it->setData(0, Qt::UserRole + 1, h.m.original);
-                it->setData(1, Qt::UserRole, QPoint(int(h.m.start), int(h.m.end)));
+                auto *it = matchItem(file, h.m);
+                it->setText(2, list->topLevelItem(ruleRows[h.rule])->text(0));
                 it->setData(2, Qt::UserRole, qulonglong(h.rule));
-                it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
                 it->setCheckState(0, Qt::Checked);
             }
             file->setExpanded(true);
@@ -357,12 +352,11 @@ void MainWindow::correctErrors() {
         auto *file = it->parent();
         if (!file) return;
         TabPanel *t = (*found)[file->data(0, Qt::UserRole).toInt()].tab;
-        const auto r = it->data(0, Qt::UserRole).toULongLong();
-        if (!t || r >= t->s().row_count()) return;
+        const fsb::FindMatch m = matchOf(it);
+        if (!t || m.row >= t->s().row_count()) return;
         showPanel(t);
-        t->setActive(int(r));
-        const QPoint at = it->data(1, Qt::UserRole).toPoint();
-        t->edit()->selectText(at.x(), at.y() - at.x(), it->data(0, Qt::UserRole + 1).toBool());
+        t->setActive(int(m.row));
+        t->edit()->selectText(int(m.start), int(m.end - m.start), m.original);
     });
     const auto tickAll = [results](Qt::CheckState state) {
         for (int f = 0; f < results->topLevelItemCount(); ++f) results->topLevelItem(f)->setCheckState(0, state);
@@ -380,14 +374,7 @@ void MainWindow::correctErrors() {
             for (int i = 0; i < file->childCount(); ++i) {
                 auto *it = file->child(i);
                 if (it->checkState(0) != Qt::Checked) continue;
-                const QPoint at = it->data(1, Qt::UserRole).toPoint();
-                fsb::FindMatch m;
-                m.row = size_t(it->data(0, Qt::UserRole).toULongLong());
-                m.original = it->data(0, Qt::UserRole + 1).toBool();
-                m.start = size_t(at.x());
-                m.end = size_t(at.y());
-                m.text = fs::rs(it->text(1));
-                matches.push_back(std::move(m));
+                matches.push_back(matchOf(it));
                 rules.push_back(size_t(it->data(2, Qt::UserRole).toULongLong()));
             }
             ticked += matches.size();

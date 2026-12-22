@@ -34,7 +34,7 @@ QColor col(theme::Role r) { return theme::color(r); }
 
 // ---- view ---------------------------------------------------------------------
 
-AudioView::AudioView(AudioBox *box) : QRhiWidget(box), m_box(box) {
+AudioView::AudioView(AudioBox *box) : RhiView(box), m_box(box) {
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
     setMinimumHeight(80);
@@ -563,9 +563,9 @@ void AudioView::wheelEvent(QWheelEvent *e) {
     bool zoom = e->modifiers() & Qt::ShiftModifier;
     if (QSettings().value("audio/wheelZooms", false).toBool()) zoom = !zoom;
     if (e->modifiers() & Qt::ControlModifier) {
-        b.m_vzoomSlider->setValue(b.m_vzoomSlider->value() + d / 30);
+        b.m_vzoomSlider->setValue(b.m_vzoomSlider->value() + m_wheel.take(d, 30));
     } else if (zoom) {
-        b.zoom(d > 0 ? 1 / 1.25 : 1.25, int(e->position().x()));
+        if (const int n = m_wheel.take(d)) b.zoom(n, int(e->position().x()));
     } else {
         b.setLeft(b.m_left - qint64(d / 120.0 * width() / 8 * b.m_msPerPx));
     }
@@ -782,7 +782,17 @@ void AudioBox::open(const QString &path, bool withVideo, int track) {
 void AudioBox::openBlank(qint64 ms, bool noise) {
     reset();
     m_audio.emplace(fsb::blank_audio(ms, noise));
+    // Aegisub's name for it, which a script keeps as its audio file: ln counts samples
+    m_dummySpec = QString("dummy-audio:%1?sr=44100&bd=16&ch=1&ln=%2").arg(noise ? "noise" : "silence").arg(ms * 441 / 10);
     loaded();
+}
+
+bool AudioBox::openDummy(const QString &spec) {
+    if (!spec.startsWith("dummy-audio:")) return false;
+    // as Aegisub opens each of them, whatever its name says of the length: 150 minutes
+    openBlank(150LL * 60 * 1000, spec.contains(":noise?"));
+    m_dummySpec = spec;
+    return true;
 }
 
 void AudioBox::loaded() {
@@ -827,7 +837,7 @@ void AudioBox::showProgress() {
     const bool inStatus = pct >= 0 && !isVisibleTo(m_tab);
     if (inStatus && (changed || !m_progressInStatus)) {
         const QString name = QFileInfo(wanted()).fileName();
-        m_tab->main()->status((indexing ? tr("Indexing audio %1… %2%") : tr("Decoding audio %1… %2%")).arg(name).arg(pct));
+        m_tab->main()->status((indexing ? tr("Indexing audio %1… %2%") : tr("Decoding audio %1… %2%")).arg(name, QString::number(pct)));
     } else if (!inStatus && m_progressInStatus) {
         m_tab->main()->status(QString());
     }
@@ -863,8 +873,10 @@ void AudioBox::reset() {
     m_loadTimer->stop();
     m_audio.reset();
     m_path.clear();
+    m_dummySpec.clear();
     m_duration = 0;
     m_loadedMs = 0;
+    m_mark = -1; // a place in the audio that went
     m_view->dataChanged();
     showProgress();
 }
@@ -981,12 +993,12 @@ void AudioBox::setLeft(qint64 ms) {
     m_view->dataChanged();
 }
 
-void AudioBox::zoom(double f, int x) {
+void AudioBox::zoom(int steps, int x) {
     const qint64 at = msAt(x);
-    const int v = m_hzoom->value() + (f < 1 ? 3 : -3);
     m_hzoom->blockSignals(true);
-    m_hzoom->setValue(v);
+    m_hzoom->setValue(m_hzoom->value() + 3 * steps);
     m_hzoom->blockSignals(false);
+    QSettings().setValue("audio/hzoom", m_hzoom->value());
     m_msPerPx = std::pow(1.07, 50 - m_hzoom->value()) * 10;
     setLeft(at - qint64(x * m_msPerPx));
 }

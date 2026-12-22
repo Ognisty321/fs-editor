@@ -509,19 +509,18 @@ fn looks_like_drawing(s: &str) -> bool {
     s.trim_start().starts_with(['m', 'n', 'M', 'N'])
 }
 
-/// Remove all override blocks and comments; optionally convert `\N`/`\n` to
-/// newlines and `\h` to non-breaking space.
+/// Remove all override blocks and comments. A `{` nothing closes is text, as Aegisub counts it
+/// and libass draws it.
 pub fn strip_tags(text: &str) -> String {
     let mut s = String::with_capacity(text.len());
-    let mut depth = false;
-    for c in text.chars() {
-        match c {
-            '{' if !depth => depth = true,
-            '}' if depth => depth = false,
-            _ if !depth => s.push(c),
-            _ => {}
-        }
+    let mut rest = text;
+    while let Some(open) = rest.find('{')
+        && let Some(len) = rest[open..].find('}')
+    {
+        s.push_str(&rest[..open]);
+        rest = &rest[open + len + 1..];
     }
+    s.push_str(rest);
     s
 }
 
@@ -554,14 +553,13 @@ pub fn block_spans(text: &str) -> Vec<std::ops::Range<usize>> {
 pub fn visible_text(text: &str) -> String {
     let mut s = String::with_capacity(text.len());
     let (mut rest, mut drawing) = (text, false);
-    while let Some(open) = rest.find('{') {
+    // a `{` nothing closes is text, as in strip_tags
+    while let Some(open) = rest.find('{')
+        && let Some(len) = rest[open..].find('}')
+    {
         if !drawing {
             s.push_str(&rest[..open]);
         }
-        // an unclosed block hides the rest, as in strip_tags
-        let Some(len) = rest[open..].find('}') else {
-            return s;
-        };
         let mut block = &rest[open + 1..open + len];
         while let Some(i) = block.find("\\p") {
             block = &block[i + 2..];
@@ -809,6 +807,31 @@ pub fn parse_drawing(s: &str) -> Vec<DrawCmd> {
             }
         } else if let Ok(v) = t.parse::<f64>() {
             nums.push(v);
+        } else {
+            // written without spaces ("m0 0l100 0"), which libass reads all the same
+            let mut rest = t;
+            while let Some(&c) = rest.as_bytes().first() {
+                let number = rest
+                    .bytes()
+                    .enumerate()
+                    .take_while(|&(i, b)| {
+                        b.is_ascii_digit() || b == b'.' || (i == 0 && (b == b'-' || b == b'+'))
+                    })
+                    .count();
+                if let Ok(v) = rest[..number].parse::<f64>() {
+                    nums.push(v);
+                    rest = &rest[number..];
+                    continue;
+                }
+                if b"mnlbspc".contains(&c.to_ascii_lowercase()) {
+                    flush(cmd, &mut nums, &mut out);
+                    cmd = c.to_ascii_lowercase();
+                    if cmd == b'c' {
+                        out.push(DrawCmd::Close);
+                    }
+                }
+                rest = &rest[rest.chars().next().map_or(1, char::len_utf8)..];
+            }
         }
     }
     flush(cmd, &mut nums, &mut out);
@@ -1015,6 +1038,12 @@ mod tests {
         assert_eq!(d.len(), 5);
         assert_eq!(write_drawing(&d), "m 0 0 l 100 0 100 100 b 1 2 3 4 5 6 c");
         assert_eq!(drawing_bounds(&d), Some((0.0, 0.0, 100.0, 100.0)));
+        // glued together, as libass takes it
+        let glued = parse_drawing("m0 0l100-5.5 100 100b1 2 3 4 5 6cé");
+        assert_eq!(
+            write_drawing(&glued),
+            "m 0 0 l 100 -5.5 100 100 b 1 2 3 4 5 6 c"
+        );
     }
 
     #[test]
@@ -1037,7 +1066,12 @@ mod tests {
             "abc"
         );
         assert_eq!(visible_text(r"a{\p2\pbo5}m 0 0{\p0\b1}b{\p1}m 1 1"), "ab");
-        assert_eq!(visible_text(r"x{\p10}m 0 0 l{\p00}y{unclosed"), "xy");
+        // a block nothing closes is shown
+        assert_eq!(
+            visible_text(r"x{\p10}m 0 0 l{\p00}y{unclosed"),
+            "xy{unclosed"
+        );
+        assert_eq!(strip_tags("a{b}c{d"), "ac{d");
         assert_eq!(char_count(r"{\p1}m 0 0 l 100 0 100 100", true, true), 0);
     }
 }

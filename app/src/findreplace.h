@@ -61,3 +61,6 @@ private:
 
 // draws the match, its item's Qt::UserRole QPoint(start, end), over the text (Kainote's results)
 class QAbstractItemDelegate *matchDelegate(QObject *parent);
+// a match kept by its item in the results: the line's number and text shown are columns 0 and 1
+class QTreeWidgetItem *matchItem(QTreeWidgetItem *file, const fsb::FindMatch &m);
+fsb::FindMatch matchOf(const QTreeWidgetItem *item);

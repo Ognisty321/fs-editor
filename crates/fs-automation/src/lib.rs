@@ -9,7 +9,6 @@
 mod chunks;
 mod extents;
 mod native;
-mod regex;
 mod subs;
 
 pub use extents::text_extents;

@@ -408,9 +408,7 @@ fn parse_fps(s: &str) -> Result<Framerate> {
 impl TimingArgs {
     fn framerate(&self) -> Result<Option<Framerate>> {
         if let Some(tc) = &self.timecodes {
-            let text =
-                std::fs::read_to_string(tc).with_context(|| format!("reading {}", tc.display()))?;
-            return Ok(Some(Framerate::parse_timecodes(&text)?));
+            return Ok(Some(Framerate::parse_timecodes(&read_numbers(tc)?)?));
         }
         self.fps.as_deref().map(parse_fps).transpose()
     }
@@ -419,6 +417,13 @@ impl TimingArgs {
         self.framerate()?
             .context("a frame rate is required: pass --fps or --timecodes")
     }
+}
+
+/// A keyframe or timecode file's text: only the header and the numbers count, so a comment in
+/// another charset is no reason to refuse it.
+fn read_numbers(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn load(path: &Path, args: &LoadArgs) -> Result<Loaded> {
@@ -491,9 +496,14 @@ fn write_out(input: &Path, loaded: &Loaded, doc: &Document, out: &OutArgs) -> Re
             std::fs::write(p, bytes).with_context(|| format!("writing {}", p.display()))?
         }
         (None, true) => {
-            std::fs::write(input, bytes).with_context(|| format!("writing {}", input.display()))?
+            // the only copy there is: whole or not at all
+            fs_formats::replace_file(input, &bytes)
+                .with_context(|| format!("writing {}", input.display()))?
         }
-        (None, false) => std::io::stdout().write_all(&bytes)?,
+        (None, false) => match std::io::stdout().write_all(&bytes) {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {} // see `quiet_pipe`
+            r => r?,
+        },
     }
     Ok(())
 }
@@ -526,7 +536,11 @@ fn parse_res(s: &str) -> Result<(i32, i32)> {
     let (w, h) = s
         .split_once(['x', 'X', '*'])
         .context("resolution must look like 1920x1080")?;
-    Ok((w.trim().parse()?, h.trim().parse()?))
+    let (w, h) = (w.trim().parse()?, h.trim().parse()?);
+    if w <= 0 || h <= 0 {
+        bail!("resolution must be above zero, not {s}");
+    }
+    Ok((w, h))
 }
 
 pub(crate) fn parse_time(s: &str) -> Result<Time> {
@@ -535,7 +549,29 @@ pub(crate) fn parse_time(s: &str) -> Result<Time> {
 
 // ---------------------------------------------------------------------------
 
+/// `fsed lines x.ass | head`: whoever reads the output may stop when it has enough, which is
+/// no failure of ours. `println!` panics then, with the system's error in its message.
+fn quiet_pipe() {
+    // broken pipe: ERROR_BROKEN_PIPE and ERROR_NO_DATA of Windows, EPIPE elsewhere
+    const CLOSED: &[&str] = if cfg!(windows) {
+        &["(os error 109)", "(os error 232)"]
+    } else {
+        &["(os error 32)"]
+    };
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let closed = info.payload().downcast_ref::<String>().is_some_and(|m| {
+            m.starts_with("failed printing to stdout") && CLOSED.iter().any(|c| m.ends_with(c))
+        });
+        if closed {
+            std::process::exit(0);
+        }
+        default(info);
+    }));
+}
+
 fn main() -> ExitCode {
+    quiet_pipe();
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
@@ -627,7 +663,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let mut errors = Vec::new();
                 let mut warnings = Vec::new();
                 for w in &l.warnings {
-                    warnings.push(format!("line {}: {}", w.line, w.message));
+                    warnings.push(format!("line {}: {}", w.line, w.problem));
                 }
                 for (i, e) in d.events().iter().enumerate() {
                     let ev = &e.event;
@@ -963,8 +999,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let l = load_default(&file)?;
             let mut d = l.doc.clone();
             let keep = build_filter(&filter)?.apply(&d);
-            let all: Vec<usize> = (0..d.event_count()).filter(|i| !keep.contains(i)).collect();
-            let n = ops::delete_rows(&mut d, &all);
+            let mut gone = vec![true; d.event_count()];
+            keep.iter().for_each(|&i| gone[i] = false);
+            let gone: Vec<usize> = (0..gone.len()).filter(|&i| gone[i]).collect();
+            let n = ops::delete_rows(&mut d, &gone);
             eprintln!("kept {} line(s), removed {n}", keep.len());
             write_out(&file, &l, &d, &out)?;
             Ok(ExitCode::SUCCESS)
@@ -979,6 +1017,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             field,
             out,
         } => {
+            if find.is_empty() {
+                bail!("nothing to find: --find is empty");
+            }
             let l = load_default(&file)?;
             let mut d = l.doc.clone();
             let field = match field {
@@ -1061,7 +1102,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let l = load_default(&file)?;
             let mut d = l.doc.clone();
             let kfs = match &keyframes {
-                Some(p) => Some(fs_core::keyframes::parse(&std::fs::read_to_string(p)?)?),
+                Some(p) => Some(fs_core::keyframes::parse(&read_numbers(p)?)?),
                 None => None,
             };
             let fr = if kfs.is_some() {
@@ -1134,7 +1175,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             frames,
             output,
         } => {
-            let fr = Framerate::parse_timecodes(&std::fs::read_to_string(&input)?)?;
+            let fr = Framerate::parse_timecodes(&read_numbers(&input)?)?;
             let s = fr.to_v2_string(frames);
             match output {
                 Some(o) => std::fs::write(o, s)?,

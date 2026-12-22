@@ -8,8 +8,6 @@ use fs_core::{Document, Time};
 
 use super::Session;
 
-/// The text libass gets: without the uuencoded attachments, whose fonts the renderer
-/// registers once (`Renderer::load_subs`) instead of decoding them on every edit.
 /// What `Session::render_subs` hands to the render thread.
 pub struct RenderSubs {
     pub(crate) doc: Document,
@@ -50,8 +48,6 @@ impl RenderSubs {
 }
 
 impl Session {
-    /// The script libass renders: in TL mode with "hide original" only the
-    /// translations are shown.
     /// The subtitles for the video, taken in O(1) (the sections are shared); the render
     /// thread turns them into libass's script, so an edit never waits for a frame.
     pub fn render_subs(&self, hide_original: bool, at_ms: i64) -> Box<RenderSubs> {
@@ -133,6 +129,8 @@ impl Session {
         ))
     }
 
+    /// The script libass renders: in TL mode with "hide original" only the
+    /// translations are shown.
     pub fn script_for_render(&self, hide_original: bool, at_ms: i64) -> String {
         self.render_subs(hide_original, at_ms).script()
     }
@@ -145,6 +143,8 @@ impl Session {
     }
 }
 
+/// The text libass gets: without the uuencoded attachments, whose fonts the renderer
+/// registers once (`Renderer::load_subs`) instead of decoding them on every edit.
 pub(crate) fn render_script(mut doc: Document) -> String {
     (doc.sections).retain(|s| !matches!(s.kind, SectionKind::Fonts | SectionKind::Graphics));
     doc.to_ass_string()

@@ -17,6 +17,7 @@ class SpellCheckDialog : public QDialog {
     Q_OBJECT
 public:
     SpellCheckDialog(MainWindow *main, TabPanel *tab);
+    TabPanel *tab() const { return m_tab; } // none when it was closed
     bool findNext(); // false when the whole script was checked
 
 private:

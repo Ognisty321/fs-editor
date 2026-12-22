@@ -6,15 +6,16 @@
 #include <span>
 
 #include "bridge.h"
+#include "dialogutil.h"
 #include "mainwindow.h"
 #include "rhiquad.h"
 
 #include <QLine>
 #include <QList>
-#include <QRhiWidget>
 #include <QSettings>
 #include <QTimer>
 #include <QWidget>
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -27,7 +28,7 @@ class QSlider;
 class QToolButton;
 class QTimer;
 
-class AudioView : public QRhiWidget {
+class AudioView : public RhiView {
     Q_OBJECT
 public:
     explicit AudioView(AudioBox *box);
@@ -69,6 +70,7 @@ private:
     int m_pressX = 0;
     qint64 m_pressT = 0;
     qint64 m_pressLeft = 0;
+    WheelNotches m_wheel;
     int m_hoverX = -1;
     // a drag held past an edge goes on scrolling with the mouse still (Aegisub)
     QTimer m_edgeTimer;
@@ -91,6 +93,8 @@ public:
     void open(const QString &path, bool withVideo = false, int track = -1);
     int track() const { return m_track; } // of the file open, -1 when it has one
     void openBlank(qint64 ms, bool noise = false);
+    bool openDummy(const QString &spec); // false: not one of Aegisub's "dummy-audio:" names
+    QString dummySpec() const { return m_dummySpec; } // empty unless a blank one is open
     void close();
     QString path() const { return m_path; }
     // the file open, or the one still being decoded that replaces it
@@ -129,13 +133,13 @@ protected:
 private:
     // coordinates
     double msPerPx() const { return m_msPerPx; }
-    int xOf(qint64 ms) const { return int((ms - m_left) / m_msPerPx); }
+    int xOf(qint64 ms) const { return int(std::clamp(double(ms - m_left) / m_msPerPx, -1e9, 1e9)); }
     qint64 msAt(int x) const { return m_left + qint64(x * m_msPerPx); }
     qint64 snap(qint64 ms, bool toggle) const;
     qint64 markPlayMs() const;
     const std::vector<std::pair<qint64, qint64>> &inactiveLines() const;
     void setLeft(qint64 ms);
-    void zoom(double factor, int aroundX);
+    void zoom(int steps, int aroundX); // in when positive
     void ensureVisible(qint64 a, qint64 b);
     void updateScroll();
     void setSelection(qint64 start, qint64 end, bool fromDrag);
@@ -160,7 +164,7 @@ private:
 
     TabPanel *m_tab;
     std::optional<rust::Box<fsb::Audio>> m_audio;
-    QString m_path;
+    QString m_path, m_dummySpec;
     QString m_opening; // being loaded
     int m_openPct = 0; // of its index
     // the progress last drawn, and whether the status bar tells it

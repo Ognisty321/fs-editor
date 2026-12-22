@@ -340,6 +340,19 @@ impl Editor {
         self.generation != self.saved_generation
     }
 
+    /// The steps from here to the saved state: below 0 to undo, above to redo, none when it is not
+    /// in the history (steps undone past it and other edits made, or never saved).
+    pub fn steps_to_saved(&self) -> Option<isize> {
+        if !self.is_modified() {
+            return Some(0);
+        }
+        let back = |gens: &[u64]| {
+            let at = gens.iter().rposition(|&g| g == self.saved_generation)?;
+            isize::try_from(gens.len() - at).ok()
+        };
+        (back(&self.undo_gen).map(|n| -n)).or_else(|| back(&self.redo_gen))
+    }
+
     pub fn mark_saved(&mut self) {
         self.saved_generation = self.generation;
     }
@@ -458,6 +471,33 @@ mod tests {
         assert_eq!(e.undo_list().count(), 1);
         e.undo();
         assert_eq!(e.doc.event(0).unwrap().text, "a");
+    }
+
+    #[test]
+    fn way_to_the_saved_state() {
+        let mut e = editor();
+        let set = |e: &mut Editor, t: &str| {
+            e.edit(t, |d| d.event_mut(0).unwrap().text = t.into());
+        };
+        assert_eq!(e.steps_to_saved(), Some(0)); // as read
+        set(&mut e, "1");
+        set(&mut e, "2");
+        e.mark_saved();
+        assert_eq!(e.steps_to_saved(), Some(0));
+        set(&mut e, "3");
+        set(&mut e, "4");
+        assert_eq!(e.steps_to_saved(), Some(-2));
+        for _ in 0..3 {
+            e.undo();
+        }
+        assert_eq!(e.steps_to_saved(), Some(1)); // undone past it: forward, not on to the start
+        e.redo();
+        assert!(!e.is_modified());
+        e.undo();
+        set(&mut e, "other"); // the saved state went with the steps to redo
+        assert_eq!(e.steps_to_saved(), None);
+        e.mark_unsaved();
+        assert_eq!(e.steps_to_saved(), None);
     }
 
     #[test]

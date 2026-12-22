@@ -376,7 +376,6 @@ impl Default for Style {
     }
 }
 
-/// Convert legacy SSA alignment (1–3 sub, +4 top, +8 mid) to numpad.
 /// An override `\a` as numpad `\an`, as libass reads it: outside 1..=11 the style's (`None`),
 /// and `\a4`/`\a8`, which name no horizontal place, as VSFilter's `\a5`.
 pub fn legacy_tag_align(a: i32) -> Option<u8> {
@@ -385,6 +384,7 @@ pub fn legacy_tag_align(a: i32) -> Option<u8> {
         .then(|| ssa_to_numpad(if a & 3 == 0 { 5 } else { a }))
 }
 
+/// Convert legacy SSA alignment (1–3 sub, +4 top, +8 mid) to numpad.
 pub fn ssa_to_numpad(a: i32) -> u8 {
     let h = match a & 3 {
         0 => 2, // invalid horizontal → centre
@@ -513,9 +513,8 @@ impl Style {
     /// Textual value of a single field.
     pub fn get_field(&self, f: &StyleField, version: AssVersion) -> String {
         match f {
-            // a comma would end the field early: Aegisub writes it as ';'
-            StyleField::Name => self.name.replace(',', ";"),
-            StyleField::Fontname => self.font.replace(',', ";"),
+            StyleField::Name => one_field(&self.name),
+            StyleField::Fontname => one_field(&self.font),
             StyleField::Fontsize => fmt_f64(self.size),
             StyleField::PrimaryColour => self.primary.to_style_string(),
             StyleField::SecondaryColour => self.secondary.to_style_string(),
@@ -568,6 +567,15 @@ impl Style {
     pub fn is_bold(&self) -> bool {
         matches!(self.bold, 1 | -1) || self.bold >= 700
     }
+}
+
+/// A field's text as a line can hold it: a comma would end the field early (Aegisub writes it as
+/// `;`), a line break, which a script or a paste can put there, the line.
+fn one_field(s: &str) -> String {
+    s.chars()
+        .filter(|c| !matches!(c, '\r' | '\n'))
+        .map(|c| if c == ',' { ';' } else { c })
+        .collect()
 }
 
 fn flag(b: bool) -> String {
@@ -636,6 +644,28 @@ pub struct Event {
     pub extradata: Vec<u32>,
     /// Values of `Unknown` format fields, by field name.
     pub extra: Vec<(String, String)>,
+}
+
+impl Event {
+    /// The event with another text, whose old one (kilobytes of a drawing) is not copied first.
+    pub fn with_text(&self, text: String) -> Event {
+        Event {
+            text,
+            kind: self.kind,
+            layer: self.layer,
+            start: self.start,
+            end: self.end,
+            style: self.style.clone(),
+            actor: self.actor.clone(),
+            margin_l: self.margin_l,
+            margin_r: self.margin_r,
+            margin_v: self.margin_v,
+            margin_b: self.margin_b,
+            effect: self.effect.clone(),
+            extradata: self.extradata.clone(),
+            extra: self.extra.clone(),
+        }
+    }
 }
 
 /// `{=1=2}text` as what is between its braces (`=1=2` without the first `=`) and the text
@@ -751,14 +781,13 @@ impl Event {
             EventField::Marked => "Marked=0".into(),
             EventField::Start => self.start.to_ass(),
             EventField::End => self.end.to_ass(),
-            // Aegisub's GetEntryData: a comma would end the field early, a line break the line
-            EventField::Style => self.style.replace(',', ";"),
-            EventField::Name => self.actor.replace(',', ";"),
+            EventField::Style => one_field(&self.style),
+            EventField::Name => one_field(&self.actor),
             EventField::MarginL => self.margin_l.to_string(),
             EventField::MarginR => self.margin_r.to_string(),
             EventField::MarginV | EventField::MarginT => self.margin_v.to_string(),
             EventField::MarginB => self.margin_b.to_string(),
-            EventField::Effect => self.effect.replace(',', ";"),
+            EventField::Effect => one_field(&self.effect),
             EventField::Text => {
                 let mut text = String::with_capacity(self.text.len() + 8 * self.extradata.len());
                 if !self.extradata.is_empty() {
@@ -769,7 +798,9 @@ impl Event {
                     }
                     text.push('}');
                 }
-                text.extend(self.text.chars().filter(|c| !matches!(c, '\r' | '\n')));
+                for part in self.text.split(['\r', '\n']) {
+                    text.push_str(part);
+                }
                 text
             }
             EventField::Unknown(name) => self
@@ -865,6 +896,14 @@ mod tests {
         assert_eq!(f, vec!["0", "1", "", ""]);
         assert_eq!(split_key("Dialogue: 0,1"), Some(("Dialogue", 10)));
         assert_eq!(split_key("Title:x"), Some(("Title", 6)));
+        // what would end the field or the line does not get into the file
+        let e = Event {
+            actor: "a,b\nDialogue: c".into(),
+            effect: "x\r\ny".into(),
+            ..Default::default()
+        };
+        assert_eq!(e.get_field(&EventField::Name), "a;bDialogue: c");
+        assert_eq!(e.get_field(&EventField::Effect), "xy");
     }
 
     /// A line's extradata ids are read off its text and written back before it.

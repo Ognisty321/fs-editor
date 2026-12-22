@@ -143,11 +143,49 @@ pub struct Section {
 // Document
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq)]
+/// A line of a script that did not read as it should.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseWarning {
     /// 1-based line number.
     pub line: usize,
-    pub message: String,
+    pub problem: Problem,
+}
+
+/// What is wrong with a line. All but the short ones are kept in the file as they are and are
+/// not among its styles or events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The header of a section there is one of already, which is the one used.
+    SecondSection(String),
+    /// Not a `Key: value` line, in the styles or the events.
+    NoKey { styles: bool },
+    /// A line of a kind the styles or the events do not have, such as a misspelt `Dialogue`.
+    UnknownKey { key: String, styles: bool },
+    /// Fewer fields than Format: a style or an event with the rest empty.
+    Short { styles: bool },
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let section = |styles: &bool| if *styles { "styles" } else { "events" };
+        match self {
+            Problem::SecondSection(header) => write!(f, "duplicate section {header} kept verbatim"),
+            Problem::NoKey { styles } => {
+                write!(f, "unparseable line in {} section", section(styles))
+            }
+            Problem::UnknownKey { key, styles } => {
+                write!(
+                    f,
+                    "unknown line type '{key}' in {} section",
+                    section(styles)
+                )
+            }
+            Problem::Short { styles } => {
+                let what = if *styles { "style" } else { "event" };
+                write!(f, "{what} line has fewer fields than Format")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -727,6 +765,59 @@ impl Document {
             .map(|e| &mut Arc::make_mut(e).event)
     }
 
+    /// What one change does to many lines: `f(document, k, event)` for the event at each `at[k]`
+    /// gives the one to take its place, or `None` to leave it, shared with the undo history as it
+    /// is. Many lines are worked out side by side on several threads, so `f` sees the document as
+    /// it was before any of them changed. Returns how many did.
+    pub fn map_events(
+        &mut self,
+        at: &[usize],
+        f: impl Fn(&Document, usize, &Event) -> Option<Event> + Sync,
+    ) -> usize {
+        // under a millisecond of tag parsing: less is not worth a thread
+        const PER_THREAD: usize = 256;
+        let doc = &*self;
+        let changed = crate::par::map_chunks(at, PER_THREAD, |first, chunk| {
+            let events = doc.events();
+            (chunk.iter().enumerate())
+                .filter_map(|(k, &i)| {
+                    let e = events.get(i)?;
+                    let event = f(doc, first + k, &e.event)?;
+                    let entry = EventEntry {
+                        id: e.id,
+                        leading: e.leading.clone(),
+                        event,
+                        orig: e.orig.clone(),
+                        ending: e.ending,
+                    };
+                    Some((i, Arc::new(entry)))
+                })
+                .collect::<Vec<_>>()
+        });
+        let n = changed.iter().map(Vec::len).sum();
+        if n > 0 {
+            let entries = self.event_entries_mut();
+            for (i, entry) in changed.into_iter().flatten() {
+                entries[i] = entry;
+            }
+        }
+        n
+    }
+
+    /// [`map_events`](Self::map_events) of what changes nothing but the text; a text that comes
+    /// back as it was is no change.
+    pub fn map_texts(
+        &mut self,
+        at: &[usize],
+        f: impl Fn(&Document, usize, &Event) -> Option<String> + Sync,
+    ) -> usize {
+        self.map_events(at, |doc, k, ev| {
+            (f(doc, k, ev))
+                .filter(|text| *text != ev.text)
+                .map(|text| ev.with_text(text))
+        })
+    }
+
     pub fn push_event(&mut self, ev: Event) -> usize {
         let n = self.event_count();
         self.insert_event(n, ev);
@@ -1036,7 +1127,52 @@ impl Parser {
                 self.flush_pending(&mut doc, &cur, &mut pending);
                 (style_fmt, event_fmt) = (None, None);
                 let (mut kind, ver) = SectionKind::from_header(trimmed);
-                // Duplicate typed sections are kept verbatim.
+                // A second section of styles or events goes on with the first one (Aegisub, libass):
+                // its header is a line kept as it is before the lines that follow it.
+                if let Some(i) = doc.sections.iter().position(|s| match &s.body {
+                    SectionBody::Styles(b) => Some(b.version) == ver && kind == SectionKind::Styles,
+                    SectionBody::Events(_) => kind == SectionKind::Events,
+                    _ => false,
+                }) {
+                    // the lines after its last entry come before the header, and a later Format
+                    // line there is stays in force
+                    let last_format = |l: &[RawLine]| {
+                        (l.iter().rev().find_map(raw_format_line)).map(str::to_string)
+                    };
+                    match &mut Arc::make_mut(&mut doc.sections[i]).body {
+                        SectionBody::Styles(s) => {
+                            if s.format.is_none() && s.entries.is_empty() {
+                                pending = std::mem::take(&mut s.pre_format);
+                            } else {
+                                pending = std::mem::take(&mut s.trailing);
+                                style_fmt = last_format(&pending)
+                                    .or_else(|| {
+                                        (s.entries.iter().rev())
+                                            .find_map(|e| last_format(&e.leading))
+                                    })
+                                    .map(|f| f.split(',').map(StyleField::from_name).collect());
+                            }
+                        }
+                        SectionBody::Events(s) => {
+                            if s.format.is_none() && s.entries.is_empty() {
+                                pending = std::mem::take(&mut s.pre_format);
+                            } else {
+                                pending = std::mem::take(&mut s.trailing);
+                                event_fmt = last_format(&pending)
+                                    .or_else(|| {
+                                        (s.entries.iter().rev())
+                                            .find_map(|e| last_format(&e.leading))
+                                    })
+                                    .map(|f| f.split(',').map(EventField::from_name).collect());
+                            }
+                        }
+                        _ => {}
+                    }
+                    pending.push(raw());
+                    cur = Cur::Section(i);
+                    continue;
+                }
+                // Other duplicate typed sections are kept verbatim.
                 let dup = matches!(
                     kind,
                     SectionKind::ScriptInfo | SectionKind::Styles | SectionKind::Events
@@ -1045,7 +1181,7 @@ impl Parser {
                     .iter()
                     .any(|s| s.kind == kind && !matches!(s.body, SectionBody::Raw(_)));
                 if dup {
-                    self.warn(lineno, format!("duplicate section {trimmed} kept verbatim"));
+                    self.warn(lineno, Problem::SecondSection(trimmed.to_string()));
                 }
                 let body = if dup {
                     SectionBody::Raw(Vec::new())
@@ -1137,7 +1273,7 @@ impl Parser {
                         continue;
                     }
                     let Some((key, p)) = split_key(text) else {
-                        self.warn(lineno, "unparseable line in styles section");
+                        self.warn(lineno, Problem::NoKey { styles: true });
                         pending.push(raw());
                         continue;
                     };
@@ -1170,7 +1306,7 @@ impl Parser {
                         };
                         let (fields, complete) = split_fields(&text[p..], fmt.len());
                         if !complete {
-                            self.warn(lineno, "style line has fewer fields than Format");
+                            self.warn(lineno, Problem::Short { styles: true });
                         }
                         let mut style = Style::default();
                         for (f, v) in fmt.iter().zip(fields) {
@@ -1183,10 +1319,8 @@ impl Parser {
                             ending: *ending,
                         }));
                     } else {
-                        self.warn(
-                            lineno,
-                            format!("unknown line type '{}' in styles section", key.trim()),
-                        );
+                        let key = key.trim().to_string();
+                        self.warn(lineno, Problem::UnknownKey { key, styles: true });
                         pending.push(raw());
                     }
                 }
@@ -1196,7 +1330,7 @@ impl Parser {
                         continue;
                     }
                     let Some((key, p)) = split_key(text) else {
-                        self.warn(lineno, "unparseable line in events section");
+                        self.warn(lineno, Problem::NoKey { styles: false });
                         pending.push(raw());
                         continue;
                     };
@@ -1239,10 +1373,8 @@ impl Parser {
                             leading: std::mem::take(&mut pending),
                         });
                     } else {
-                        self.warn(
-                            lineno,
-                            format!("unknown line type '{key_t}' in events section"),
-                        );
+                        let key = key_t.to_string();
+                        self.warn(lineno, Problem::UnknownKey { key, styles: false });
                         pending.push(raw());
                     }
                 }
@@ -1308,7 +1440,7 @@ impl Parser {
         for (entries, short) in read {
             sec.entries.extend(entries);
             for line in short {
-                self.warn(line, "event line has fewer fields than Format");
+                self.warn(line, Problem::Short { styles: false });
             }
         }
     }
@@ -1341,11 +1473,8 @@ impl Parser {
         }
     }
 
-    fn warn(&mut self, line: usize, msg: impl Into<String>) {
-        self.warnings.push(ParseWarning {
-            line,
-            message: msg.into(),
-        });
+    fn warn(&mut self, line: usize, problem: Problem) {
+        self.warnings.push(ParseWarning { line, problem });
     }
 }
 
@@ -1676,13 +1805,108 @@ mod tests {
         // the warnings: by line, a short line and an unknown kind per block, as a short script has
         assert!(warnings.windows(2).all(|w| w[0].line <= w[1].line));
         let (_, few) = Document::parse_with_warnings(&script(2));
-        let count =
-            |w: &[ParseWarning], what: &str| w.iter().filter(|w| w.message.contains(what)).count();
+        let count = |w: &[ParseWarning], what: &str| {
+            (w.iter().filter(|w| w.problem.to_string().contains(what))).count()
+        };
         for (what, per_block) in [("fewer fields", 1), ("unknown line type", 1)] {
             assert_eq!(count(&few, what), 2 * per_block, "{what}: {few:?}");
             assert!(count(&warnings, what) >= blocks * per_block, "{what}");
         }
         assert_eq!(warnings[0], few[0]);
+    }
+
+    #[test]
+    fn a_line_that_does_not_read_is_kept_and_told_of() {
+        let src = "[Script Info]\nTitle: a\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\n\
+                   Style: Default,Arial,20\nStyle: Short\nStyl: Typo,Arial,20\n\n[Events]\n\
+                   Format: Start, End, Style, Text\nDialogu: 0:00:01.00,0:00:02.00,Default,typo\n\
+                   no key here\nDialogue: 0:00:01.00,0:00:02.00\n\
+                   Dialogue: 0:00:03.00,0:00:04.00,Default,fine\n\n[Script Info]\nTitle: b\n";
+        let (d, w) = Document::parse_with_warnings(src);
+        let key = |key: &str, styles| Problem::UnknownKey {
+            key: key.into(),
+            styles,
+        };
+        assert_eq!(
+            w.into_iter()
+                .map(|w| (w.line, w.problem))
+                .collect::<Vec<_>>(),
+            [
+                (7, Problem::Short { styles: true }),
+                (8, key("Styl", true)),
+                (12, key("Dialogu", false)),
+                (13, Problem::NoKey { styles: false }),
+                (14, Problem::Short { styles: false }),
+                (17, Problem::SecondSection("[Script Info]".into())),
+            ]
+        );
+        assert_eq!((d.event_count(), d.info("Title")), (2, Some("a")));
+        assert_eq!(d.to_ass_string(), src);
+    }
+
+    /// Scripts put together by hand have a section twice: its lines are all read, as Aegisub and
+    /// libass read them, and written back where they were when nothing stood between the two.
+    #[test]
+    fn a_section_twice_is_read_whole() {
+        let events =
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        let line = |t: &str| format!("Dialogue: 0,0:00:01.00,0:00:02.00,B,,0,0,0,,{t}\n");
+        let styles = "Format: Name, Fontname, Fontsize\n";
+        let src = format!(
+            "[Script Info]\nTitle: t\n\n[V4+ Styles]\n{styles}Style: A,Arial,20\n\n\
+             [V4+ Styles]\n{styles}Style: B,Arial,30\n\n[Events]\n{events}{}\n; between\n\
+             [Events]\nFormat: Start, End, Style, Text\nDialogue: 0:00:03.00,0:00:04.00,A,two, 2\n\n\
+             [EVENTS]\nDialogue: 0:00:05.00,0:00:06.00,A,three\n",
+            line("one")
+        );
+        let (mut d, warnings) = Document::parse_with_warnings(&src);
+        assert_eq!(warnings, []);
+        assert_eq!(d.to_ass_string(), src);
+        let read: Vec<_> = (d.events().iter())
+            .map(|e| {
+                (
+                    e.event.start.ms(),
+                    e.event.style.as_str(),
+                    e.event.text.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (1000, "B", "one"),
+                (3000, "A", "two, 2"),
+                (5000, "A", "three")
+            ]
+        );
+        assert_eq!(d.style("B").map(|s| s.size), Some(30.0));
+        assert!(d.events().windows(2).all(|w| w[1].id == w[0].id + 1));
+        d.event_mut(2).unwrap().text = "3".into();
+        assert_eq!(d.to_ass_string(), src.replace("A,three", "A,3"));
+
+        // another section between: the lines join the first ones, the rest stays as it was
+        let apart = format!(
+            "[Events]\n{events}{}[Fonts]\nfontname: a_0.ttf\n!!!!\n\n[Events]\n{events}{}",
+            line("one"),
+            line("two")
+        );
+        let d = Document::parse(&apart);
+        assert_eq!(d.event_count(), 2);
+        let written = d.to_ass_string();
+        assert!(
+            written.ends_with("[Fonts]\nfontname: a_0.ttf\n!!!!\n\n"),
+            "{written}"
+        );
+        let again = Document::parse(&written);
+        assert_eq!(again.to_ass_string(), written);
+        assert_eq!(again.event(1).unwrap().text, "two");
+        // a header with nothing after it, first or second
+        for s in [
+            "[Events]\n[Events]\n",
+            "[Events]\n; a\n[Events]\n; b\nFormat: Start, Text\nDialogue: 0:00:01.00,x\n",
+        ] {
+            assert_eq!(Document::parse(s).to_ass_string(), s);
+        }
     }
 
     /// A line's extradata ids are read off its text and written back before it; a line nothing

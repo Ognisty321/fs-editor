@@ -6,12 +6,16 @@ use std::sync::Arc;
 
 use fs_core::model::{AssVersion, EventField};
 use fs_core::ops;
+use fs_core::par;
 use fs_core::tags;
 use fs_core::tlmode;
 use fs_core::{Document, Event, EventEntry, Time};
 
 use super::{Session, event_hash, sync_originals};
 use crate::ffi::{ColumnInfo, ComparePair, Row, RowSpan};
+
+/// The least lines of the clipboard or of a comparison worth a thread of their own.
+const PER_THREAD: usize = 512;
 
 impl Session {
     fn style_or_default(&self, row: usize) -> String {
@@ -23,8 +27,6 @@ impl Session {
             .unwrap_or_else(|| "Default".into())
     }
 
-    /// Rows whose start and end match non-comment lines of `other` none of
-    /// which has the same text (comments are not compared).
     /// Kainote's comparison: walks `rows` and `other_rows` in order and pairs each line with
     /// the next one on the other side, which must have the same times and/or style when
     /// asked (comments are skipped); returns the pairs whose texts differ.
@@ -47,7 +49,7 @@ impl Session {
                 at.entry(key(&b)).or_default().push(k);
             }
         }
-        let mut out = Vec::new();
+        let mut differ = Vec::new();
         let mut next = 0;
         for &i in rows {
             let Some(a) = self.compared(i) else { continue };
@@ -59,16 +61,23 @@ impl Session {
             let b = other.compared(j).expect("indexed above");
             next = k + 1;
             if a.3 != b.3 {
-                let (spans, other_spans) = diff_spans(a.3, b.3);
-                out.push(ComparePair {
-                    row: i,
-                    other: j,
-                    spans,
-                    other_spans,
-                });
+                differ.push((i, j, a.3, b.3));
             }
         }
-        out
+        let pairs = par::map_chunks(&differ, PER_THREAD, |_, chunk| {
+            (chunk.iter())
+                .map(|&(row, other, a, b)| {
+                    let (spans, other_spans) = diff_spans(a, b);
+                    ComparePair {
+                        row,
+                        other,
+                        spans,
+                        other_spans,
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        pairs.into_iter().flatten().collect()
     }
 
     /// Times, style and shown text of a non-comment row.
@@ -90,18 +99,22 @@ impl Session {
     }
 
     fn scan_columns(&self) -> ColumnInfo {
-        let mut ci = ColumnInfo::default();
+        let mut ci = ColumnInfo {
+            hour_len: 1,
+            ..Default::default()
+        };
         let (mut styles, mut actors, mut effects) =
             (HashSet::new(), HashSet::new(), HashSet::new());
         let events = self.ed.doc.events();
         let mut last = ("", "", "");
         for r in &self.rows {
-            let (layer, ml, mr, mv, style, actor, effect) = column_key(&events[r.main()].event);
-            ci.any_layer |= layer;
-            ci.any_margin_l |= ml;
-            ci.any_margin_r |= mr;
-            ci.any_margin_v |= mv;
-            let cur = (style, actor, effect);
+            let key = column_key(&events[r.main()].event);
+            ci.layer_len = ci.layer_len.max(key.layer_len);
+            ci.hour_len = ci.hour_len.max(key.hour_len);
+            ci.any_margin_l |= key.margins[0];
+            ci.any_margin_r |= key.margins[1];
+            ci.any_margin_v |= key.margins[2];
+            let cur = (key.style, key.actor, key.effect);
             // neighbouring lines mostly repeat these: hash only on a change
             if cur.0 != last.0 || styles.is_empty() {
                 styles.insert(cur.0);
@@ -560,12 +573,15 @@ impl Session {
 
     /// Selected events as `Dialogue:` lines (clipboard).
     pub fn copy_rows(&self, rows: &[usize]) -> String {
-        self.all_events(rows)
-            .iter()
-            .filter_map(|&e| self.ed.doc.event(e))
-            .map(event_line)
-            .collect::<Vec<_>>()
-            .join("\n")
+        let (evs, doc) = (self.all_events(rows), &self.ed.doc);
+        let texts = par::map_chunks(&evs, PER_THREAD, |_, chunk| {
+            (chunk.iter())
+                .filter_map(|&e| doc.event(e))
+                .map(event_line)
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        texts.join("\n")
     }
 
     /// Paste `Dialogue:` lines (or plain text, one line per row) before row `at`.
@@ -650,17 +666,36 @@ fn wraps(text: &str) -> String {
         .join("/")
 }
 
-/// The fields of a row's main event that [`Session::column_info`] reads.
-fn column_key(ev: &Event) -> (bool, bool, bool, bool, &str, &str, &str) {
-    (
-        ev.layer != 0,
-        ev.margin_l != 0,
-        ev.margin_r != 0,
-        ev.margin_v != 0,
-        ev.style.as_str(),
-        tlmode::split_actor(&ev.actor).1,
-        tlmode::strip_doubtful(&ev.effect),
-    )
+/// Characters the grid needs for a layer's number, none for the usual 0.
+fn layer_len(layer: i32) -> usize {
+    match layer {
+        0 => 0,
+        l => l.unsigned_abs().ilog10() as usize + 1 + usize::from(l < 0),
+    }
+}
+
+/// What [`Session::column_info`] reads of a row's main event.
+#[derive(PartialEq)]
+struct ColumnKey<'a> {
+    layer_len: usize,
+    hour_len: usize,
+    /// Whether the left, right and vertical ones are set.
+    margins: [bool; 3],
+    style: &'a str,
+    actor: &'a str,
+    effect: &'a str,
+}
+
+fn column_key(ev: &Event) -> ColumnKey<'_> {
+    let hours = ev.start.max(ev.end).ms().max(0) / 3_600_000;
+    ColumnKey {
+        layer_len: layer_len(ev.layer),
+        hour_len: hours.max(1).ilog10() as usize + 1,
+        margins: [ev.margin_l != 0, ev.margin_r != 0, ev.margin_v != 0],
+        style: &ev.style,
+        actor: tlmode::split_actor(&ev.actor).1,
+        effect: tlmode::strip_doubtful(&ev.effect),
+    }
 }
 
 /// `Dialogue: …` line of an event in the default v4+ field order.
@@ -694,14 +729,18 @@ fn pasted_lines(text: &str) -> Vec<Result<Event, &str>> {
         .map(|f| f.name().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    text.lines()
-        .map(str::trim)
+    let lines: Vec<&str> = (text.lines().map(str::trim))
         .filter(|l| !l.is_empty())
-        .map(|l| {
-            let d = Document::parse(&format!("[Events]\nFormat: {fmt}\n{l}\n"));
-            d.event(0).cloned().ok_or(l)
-        })
-        .collect()
+        .collect();
+    let events = par::map_chunks(&lines, PER_THREAD, |_, chunk| {
+        (chunk.iter())
+            .map(|&l| {
+                let d = Document::parse(&format!("[Events]\nFormat: {fmt}\n{l}\n"));
+                d.event(0).cloned().ok_or(l)
+            })
+            .collect::<Vec<_>>()
+    });
+    events.into_iter().flatten().collect()
 }
 
 /// The parts of `a` and `b` outside their longest common subsequence of characters, as
@@ -1028,7 +1067,7 @@ mod tests {
             (ci.styles, ci.actors, ci.effects),
             (vec!["Default".to_string()], vec!["Ann".to_string()], vec![])
         );
-        assert!(!ci.any_layer && !ci.any_margin_v);
+        assert!(ci.layer_len == 0 && !ci.any_margin_v);
         // typing keeps the cached info, a column field drops it
         let mut r = s.row(1);
         r.text += "x";
@@ -1037,6 +1076,23 @@ mod tests {
         r.actor = "Bob".into();
         s.set_row(1, &r, "typing");
         assert_eq!(s.column_info().actors, ["Bob"]);
+        // as wide as the longest layer number needs, its sign too
+        for (layer, len) in [(7, 1), (-120, 4), (100_000, 6), (i32::MIN, 11), (0, 0)] {
+            r.layer = layer;
+            s.set_row(1, &r, "typing");
+            assert_eq!(s.column_info().layer_len, len, "{layer}");
+        }
+        // and the times as the hours of the latest
+        for (end, len) in [
+            (35_999_990, 1),
+            (36_000_000, 2),
+            (360_000_000, 3),
+            (9_000, 1),
+        ] {
+            r.end = end;
+            s.set_row(1, &r, "typing");
+            assert_eq!(s.column_info().hour_len, len, "{end}");
+        }
     }
 
     #[test]
@@ -1084,5 +1140,43 @@ mod tests {
             (before.layer, before.style.as_str())
         );
         assert_eq!((s.row(0).start, s.row(0).text.as_str()), (0, "plain"));
+    }
+
+    /// Thousands of lines go over several threads: they come out in order, as a few do.
+    #[test]
+    fn many_lines_copied_pasted_and_compared() {
+        let mut s = session(ASS);
+        let lines: Vec<String> = (0..3000)
+            .map(|i| match i % 3 {
+                0 => format!("plain text, {i}"),
+                _ => format!("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,line {i}, x"),
+            })
+            .collect();
+        let old = s.row_count();
+        let made = s.paste_rows(old, &lines.join("\r\n"));
+        assert_eq!(made, (old..old + 3000).collect::<Vec<_>>());
+        for i in 0..3000 {
+            let text = match i % 3 {
+                0 => format!("plain text, {i}"),
+                _ => format!("line {i}, x"),
+            };
+            assert_eq!(s.row(old + i).text, text);
+        }
+        let one_by_one: Vec<String> = made.iter().map(|&r| s.copy_rows(&[r])).collect();
+        assert_eq!(s.copy_rows(&made), one_by_one.join("\n"));
+        let mut other = Session::default();
+        other.paste_rows(0, &s.copy_rows(&made));
+        other.set_rows_field(&(0..3000).step_by(2).collect::<Vec<_>>(), "text", "line x");
+        let all: Vec<usize> = (0..3000).collect();
+        let found = s.compare(&other, &made, &all, false, false);
+        assert_eq!(found.len(), 1500);
+        for (k, p) in found.iter().enumerate() {
+            assert_eq!((p.row, p.other), (old + 2 * k, 2 * k));
+            let one = s.compare(&other, &[p.row], &[p.other], false, false);
+            assert_eq!(
+                (&one[0].spans, &one[0].other_spans),
+                (&p.spans, &p.other_spans)
+            );
+        }
     }
 }

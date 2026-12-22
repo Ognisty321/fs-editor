@@ -31,8 +31,6 @@ QStringList styleCatalogs() {
     return cats;
 }
 
-// Kainote's external fonts folder (libass renders from it and the font lists show its fonts) and
-// the audio output device
 void cleanIndexCache(const QString &used) {
     const QSettings st;
     fsb::clean_index_cache(fs::Utf8(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/bsindex"),
@@ -41,6 +39,8 @@ void cleanIndexCache(const QString &used) {
                            st.value("video/indexCacheFiles", 20).toULongLong());
 }
 
+// Kainote's external fonts folder (libass renders from it and the font lists show its fonts) and
+// the audio output device
 void applyMediaSettings() {
     fsb::set_audio_device(fs::Utf8(QSettings().value("audio/device").toString()));
     fsb::set_audio_delay(QSettings().value("audio/delay", 0).toLongLong());

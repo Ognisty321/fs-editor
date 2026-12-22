@@ -100,6 +100,9 @@ struct Shared {
     /// being extrapolated from the buffer before just as well.
     clock: Mutex<Clock>,
     epoch: Instant,
+    /// The device is gone or is no longer the one the system plays on: nothing more will be
+    /// heard of this stream, and no buffer of it will say that a range ended.
+    lost: AtomicBool,
 }
 
 impl Shared {
@@ -164,6 +167,7 @@ impl Player {
             volume: AtomicU32::new(1f32.to_bits()),
             clock: Mutex::new(Clock::started(0, 0)),
             epoch: Instant::now(),
+            lost: AtomicBool::new(false),
         });
         let device_rate = cfg.sample_rate();
         let stream = match cfg.sample_format() {
@@ -238,7 +242,16 @@ impl Player {
 
     pub fn is_playing(&self) -> bool {
         let s = &self.shared;
-        s.playing.load(SeqCst) && s.done_gen.load(SeqCst) != s.seek_gen.load(SeqCst)
+        s.playing.load(SeqCst)
+            && s.done_gen.load(SeqCst) != s.seek_gen.load(SeqCst)
+            && !self.is_lost()
+    }
+
+    /// Whether the output device went away (headphones pulled out) or another one became the
+    /// system's default since this player was made: it plays nothing any more, and a new one,
+    /// on the device there is now, takes its place.
+    pub fn is_lost(&self) -> bool {
+        self.shared.lost.load(SeqCst)
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -345,8 +358,21 @@ where
             sh.done_gen.store(g, Release);
         }
     };
-    let err_cb = |e: cpal::Error| eprintln!("audio stream error: {e}");
+    let sh = shared.clone();
+    let err_cb = move |e: cpal::Error| {
+        if ends_stream(e.kind()) {
+            sh.lost.store(true, SeqCst);
+        }
+        eprintln!("audio stream error: {e}");
+    };
     Ok(dev.build_output_stream::<T, _, _>(*cfg, data_cb, err_cb, None)?)
+}
+
+/// Whether a stream that reported this error plays no more. A glitch, a thread without its
+/// real-time priority and a stream that followed the default device to another one go on.
+fn ends_stream(kind: cpal::ErrorKind) -> bool {
+    use cpal::ErrorKind::*;
+    !matches!(kind, Xrun | RealtimeDenied | DeviceChanged)
 }
 
 /// Left and right of a sample and its side.
@@ -409,6 +435,18 @@ mod tests {
         assert_eq!(c.heard_at(1000 * MS, 48000, 1000, 3000), 3000);
         // an end before the start is the start
         assert_eq!(c.heard_at(1000 * MS, 48000, 1000, 0), 1000);
+    }
+
+    #[test]
+    fn a_stream_ends_with_its_device() {
+        use cpal::ErrorKind::*;
+        // the default device changed or went: WASAPI's stream stays with the one it was made for
+        for kind in [DeviceNotAvailable, StreamInvalidated, BackendError] {
+            assert!(super::ends_stream(kind), "{kind:?}");
+        }
+        for kind in [Xrun, RealtimeDenied, DeviceChanged] {
+            assert!(!super::ends_stream(kind), "{kind:?}");
+        }
     }
 
     #[test]

@@ -1,9 +1,21 @@
 #include "rhiquad.h"
 
 #include <QColor>
+#include <QEvent>
 #include <QFile>
 #include <QImage>
 #include <rhi/qshader.h>
+#include <private/qrhiwidget_p.h>
+
+bool RhiView::event(QEvent *e) {
+    const bool taken = QRhiWidget::event(e); // lets go of what the view had there
+    if (e->type() == QEvent::WindowAboutToChangeInternal) {
+        auto *d = static_cast<QRhiWidgetPrivate *>(d_ptr.get());
+        // a QRhi of the widget's own (a view grabbed in no window) does not go with a window
+        if (d->rhi != d->offscreenRenderer.rhi()) d->rhi = nullptr;
+    }
+    return taken;
+}
 
 static QShader loadShader(const QString &path) {
     QFile f(path);

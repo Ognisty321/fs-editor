@@ -39,6 +39,7 @@ private:
     QPlainTextEdit *m_original;
     class SubsTextEdit *m_translation;
     QCheckBox *m_preview;
+    QString m_shown; // the line's text as displayed
     int m_row = 0, m_block = 0;
     bool m_busy = false; // the assistant's own edits and moves
 };
@@ -57,9 +58,11 @@ protected:
 
 private:
     void lineChanged();
+    void loadStyles();
     void commit(bool next);
     MainWindow *m_main;
     QPointer<TabPanel> m_tab;
+    QStringList m_names; // the script's styles, as listed
     QPlainTextEdit *m_text;
     QListWidget *m_styles;
     QLineEdit *m_name;

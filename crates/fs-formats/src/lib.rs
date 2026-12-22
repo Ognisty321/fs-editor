@@ -602,9 +602,15 @@ pub fn save_file(
     if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
         return Err(Error::ReadOnly);
     }
-    // write atomically: temp file + rename. The temp file's name is this save's alone (Aegisub
-    // 3.5.1 names its own by the thread): an autosave, another window or another instance
-    // writing the same file at the same moment each rename a whole file into place.
+    replace_file(path, &bytes)?;
+    Ok((enc, bom))
+}
+
+/// Writes a file whole or not at all: under another name first, which then takes the file's
+/// place. That name is this save's alone (Aegisub 3.5.1 names its own by the thread): an autosave,
+/// another window or another instance writing the same file at the same moment each rename a whole
+/// file into place.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = path.with_extension(format!(
         "{}.{}-{}.fs-tmp",
@@ -612,7 +618,14 @@ pub fn save_file(
         std::process::id(),
         SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let written = std::fs::write(&tmp, &bytes).and_then(|()| {
+    let write = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, bytes)?;
+        // on the disk before it takes the old file's name: a power cut after the rename would
+        // otherwise leave an empty file in place of both (1-4 ms on an SSD)
+        f.sync_all()
+    };
+    let written = write().and_then(|()| {
         // a player or a virus scanner holding the file a moment fails the rename: Aegisub tries 10 times
         let mut tries = 1;
         loop {
@@ -629,8 +642,7 @@ pub fn save_file(
         // no leftover next to the user's file
         let _ = std::fs::remove_file(&tmp);
     }
-    written?;
-    Ok((enc, bom))
+    written
 }
 
 /// `doc` in the sections of `version`: SSA's `[V4 Styles]` and Format lines or ASS's (legacy

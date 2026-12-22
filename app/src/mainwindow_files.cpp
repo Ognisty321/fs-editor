@@ -218,7 +218,9 @@ void MainWindow::openFile(const QString &path, const QString &encoding) {
         // (a named one may be loading in the background)
         if (const QString video = m_openingPairs ? QString() : sameNamed(path, kVideoExt);
             !video.isEmpty() && tab->video()->wanted().isEmpty() && tab->s().project_value("Video File").empty() &&
-            confirm(tr("Load the video from the folder: \"%1\"?").arg(QFileInfo(video).fileName())))
+            (fsb::is_media_script(fs::Utf8(video))
+                 ? tab->trustScripts({video})
+                 : confirm(tr("Load the video from the folder: \"%1\"?").arg(QFileInfo(video).fileName()))))
             tab->openVideo(video);
         updateActions();
     }
@@ -387,6 +389,7 @@ void MainWindow::addRecent(const QString &kind, const QString &path) {
 }
 
 bool MainWindow::saveAs(TabPanel *tab) {
+    showPanel(tab); // Save all: which one the dialog is about
     QString start = tab->path().isEmpty() ? tab->property("savePath").toString() : tab->path();
     if (!start.isEmpty() && !tab->s().lossless(fs::Utf8(start))) {
         // Aegisub's: to an ASS name when the file's format cannot hold it all
@@ -399,7 +402,7 @@ bool MainWindow::saveAs(TabPanel *tab) {
         start = vf.dir().filePath(vf.completeBaseName() + "." +
                                   (start.isEmpty() ? QString("ass") : QFileInfo(start).suffix()));
     }
-    if (start.isEmpty()) start = QSettings().value("main/lastDir").toString() + "/" + tr("Untitled") + ".ass";
+    if (start.isEmpty()) start = QDir(QSettings().value("main/lastDir").toString()).filePath(tr("Untitled") + ".ass");
     const QString p = QFileDialog::getSaveFileName(this, tr("Save subtitles as"), start, kSubsFilter);
     if (p.isEmpty()) return false;
     if (!tab->s().lossless(fs::Utf8(p)) &&
@@ -499,7 +502,18 @@ void MainWindow::openSessionFile(const QString &path) {
     QFile f(path);
     const QJsonObject o = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
     if (!o["files"].isArray()) return error(tr("%1 is not a session file").arg(QDir::toNativeSeparators(path)));
-    openSession(o["files"].toVariant().toStringList(), o["current"].toInt());
+    // the file can be someone else's: the scripts it names run only when trusted, and it opens no
+    // further session, which could name this one again. An entry left out keeps its place empty,
+    // for the number of the one in front.
+    QStringList files = o["files"].toVariant().toStringList(), scripts;
+    for (QString &file : files) {
+        if (QFileInfo(file).suffix().compare("fses", Qt::CaseInsensitive) == 0) file.clear();
+        if (fsb::is_media_script(fs::Utf8(file)) && QFileInfo::exists(file)) scripts << file;
+    }
+    if (!current()->trustScripts(scripts, true))
+        for (QString &file : files)
+            if (scripts.contains(file)) file.clear();
+    openSession(files, o["current"].toInt());
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *e) {

@@ -129,7 +129,7 @@ ShiftPanel::ShiftPanel(TabPanel *tab) : QScrollArea(tab), m_tab(tab) {
     grid(tb)->addWidget(m_backward, 1, 1);
     grid(tb)->addWidget(m_frames, 2, 0);
     grid(tb)->addWidget(m_tagTimes, 2, 1);
-    connect(m_frames, &QCheckBox::toggled, m_time, &TimeEdit::setFrames);
+    connect(m_frames, &QCheckBox::toggled, this, &ShiftPanel::updateTimeField);
 
     auto *vb = group(tr("Shift by video / audio"), page, pv);
     m_byStart = new QRadioButton(tr("Beginning"), vb);
@@ -241,6 +241,10 @@ ShiftPanel::ShiftPanel(TabPanel *tab) : QScrollArea(tab), m_tab(tab) {
                                                      {tr("After start time"), m_kfAs},
                                                      {tr("Before end time"), m_kfBe},
                                                      {tr("After end time"), m_kfAe}};
+    m_kfBs->setToolTip(tr("The largest shift to a keyframe before the start time, in milliseconds"));
+    m_kfAs->setToolTip(tr("The largest shift to a keyframe after the start time, in milliseconds"));
+    m_kfBe->setToolTip(tr("The largest shift to a keyframe before the end time, in milliseconds"));
+    m_kfAe->setToolTip(tr("The largest shift to a keyframe after the end time, in milliseconds"));
     for (int k = 0; k < 4; ++k) {
         grid(kf)->addWidget(new QLabel(kfRows[k].first, kf), k + 1, 0);
         grid(kf)->addWidget(kfRows[k].second, k + 1, 1);
@@ -275,10 +279,22 @@ void ShiftPanel::enterEvent(QEnterEvent *e) {
 void ShiftPanel::updateEnabled() {
     const bool video = m_tab->video()->hasVideo();
     m_frames->setEnabled(video);
+    updateTimeField();
     m_markerToVideo->setEnabled(video);
     m_markerToAudio->setEnabled(m_tab->audio()->hasAudio());
     // keyframes snap through the video's frame times
     m_kfOn->setEnabled(!m_tab->keyframes().empty() && !m_tab->video()->timecodes().empty());
+}
+
+void ShiftPanel::updateTimeField() {
+    const bool on = m_frames->isEnabled() && m_frames->isChecked();
+    if (on == m_time->frames()) return;
+    // the same span in the other unit, where the video can tell
+    const VideoBox *v = m_tab->video();
+    const qint64 frame = on && v->hasVideo() ? v->frameAtStart(std::max<qint64>(0, m_time->ms())) : 0;
+    const qint64 ms = !on && v->hasVideo() ? v->timeAt(std::max<qint64>(0, m_time->frame())) : 0;
+    m_time->setFrames(on);
+    m_time->setMs(ms, frame);
 }
 
 std::vector<size_t> ShiftPanel::rows(int which, const QString &styles) const {
@@ -302,7 +318,7 @@ void ShiftPanel::run() { m_stack->currentIndex() ? postProcess() : shift(); }
 void ShiftPanel::shift() {
     auto &s = m_tab->s();
     fsb::ShiftSpec spec;
-    spec.frames = m_frames->isEnabled() && m_frames->isChecked();
+    spec.frames = m_time->frames();
     qint64 amount = spec.frames ? m_time->frame() : m_time->ms();
     if (amount < 0) return;
     if (m_backward->isChecked()) amount = -amount;
@@ -339,7 +355,7 @@ void ShiftPanel::shift() {
 void ShiftPanel::remember(int lines) {
     // "file: +0:00:01.00, start, selected lines (3)", the settings beside it
     const bool marker = m_markerToVideo->isChecked() || m_markerToAudio->isChecked();
-    QString what = (m_backward->isChecked() ? "-" : "+") + m_time->displayText() + (m_frames->isChecked() ? tr(" fr") : "");
+    QString what = (m_backward->isChecked() ? "-" : "+") + m_time->displayText() + (m_time->frames() ? tr(" fr") : "");
     if (marker) what = (m_markerToVideo->isChecked() ? tr("to video") : tr("to audio")) + " " + what;
     const QString label = QString("%1: %2, %3, %4 (%5)")
                               .arg(m_tab->title().chopped(m_tab->modified() ? 1 : 0), what, m_which->currentText(), m_lines->currentText())
@@ -412,9 +428,9 @@ void ShiftPanel::postProcess() {
 }
 
 void ShiftPanel::store(QSettings &st) const {
-    st.setValue("time", m_time->displayText()); // text() drops the mask's blank zeros
+    st.setValue("time", m_time->displayText());
     st.setValue("backward", m_backward->isChecked());
-    st.setValue("frames", m_frames->isChecked());
+    st.setValue("frames", m_time->frames());
     st.setValue("tagTimes", m_tagTimes->isChecked());
     st.setValue("byEnd", m_byEnd->isChecked());
     st.setValue("markerToVideo", m_markerToVideo->isChecked());
@@ -427,7 +443,10 @@ void ShiftPanel::store(QSettings &st) const {
 
 void ShiftPanel::restore(QSettings &st) {
     m_frames->setChecked(st.value("frames").toBool());
-    m_time->setText(st.value("time", "0:00:00.00").toString());
+    updateTimeField();
+    // a count of frames is no time while there is no video to tell them by
+    if (const QString time = st.value("time").toString(); st.value("frames").toBool() == m_time->frames())
+        m_time->setMs(std::max<qint64>(0, fs::parseTime(time)), time.toLongLong());
     (st.value("backward").toBool() ? m_backward : m_forward)->setChecked(true);
     m_tagTimes->setChecked(st.value("tagTimes").toBool());
     (st.value("byEnd").toBool() ? m_byEnd : m_byStart)->setChecked(true);

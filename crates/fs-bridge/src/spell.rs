@@ -69,14 +69,12 @@ pub fn words(text: &str) -> Vec<(usize, usize, String)> {
                 }
                 block.push(b);
             }
-            // the last \pN in the block decides whether text that follows is a drawing
-            if let Some(i) = block.rfind("\\p") {
-                let n: String = block[i + 2..]
-                    .chars()
-                    .take_while(|d| d.is_ascii_digit())
-                    .collect();
-                if !n.is_empty() {
-                    drawing = n.parse::<u32>().unwrap_or(0) > 0;
+            // the last \pN in the block decides whether text that follows is a drawing; \pos and
+            // \pbo after it are other tags
+            for tag in block.split("\\p").skip(1) {
+                let digits = tag.bytes().take_while(u8::is_ascii_digit).count();
+                if digits > 0 {
+                    drawing = tag[..digits].bytes().any(|d| d != b'0');
                 }
             }
             continue;
@@ -241,6 +239,9 @@ mod tests {
         let (s, l, _) = &words(t)[2];
         let u: Vec<u16> = t.encode_utf16().collect();
         assert_eq!(String::from_utf16(&u[*s..s + l]).unwrap(), "jaźń");
+        // \pos after \p1 leaves the drawing one
+        let t = r"{\p1\pos(10,20)\pbo5}m 0 0 l 10 10{\p0\pos(1,2)}tak";
+        assert_eq!(text_words(t), [48, 3]);
     }
 
     #[test]

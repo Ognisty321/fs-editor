@@ -26,6 +26,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -64,7 +65,8 @@ std::function<void()> SettingsDialog::conversionPage(QFormLayout *form, QWidget 
     auto *fps = new QComboBox(owner);
     fps->setEditable(true);
     fps->addItems({"23.976", "24", "25", "29.97", "30", "50", "59.94", "60"});
-    fps->setValidator(new QDoubleValidator(1, 1000, 3, fps));
+    // a point or a comma, whatever the system's language: the rates listed have a point
+    fps->setValidator(new QRegularExpressionValidator(QRegularExpression("\\d{1,4}([.,]\\d{0,3})?"), fps));
     fps->setCurrentText(st.value("convert/fps", "23.976").toString());
     form->addRow(tr("MicroDVD frame rate without a video"), fps);
     auto *show = new QCheckBox(tr("Show these settings before a conversion"), owner);
@@ -594,8 +596,11 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
         st.setValue("automation/editor", QDir::fromNativeSeparators(scriptEditor->text().trimmed()));
         for (auto &[k, c] : catalogs) st.setValue(k, c->currentData());
         st.setValue("main/language", language->currentData());
-        // none typed: the folder next to the program again
-        if (const QString dd = QDir::fromNativeSeparators(dictDir->text().trimmed()); dd.isEmpty()) st.remove("spell/dir");
+        // none typed: the folder next to the program again; that one is not written down, or a newer
+        // version unpacked elsewhere would look for its dictionaries in the old one's folder
+        if (const QString dd = QDir::fromNativeSeparators(dictDir->text().trimmed());
+            dd.isEmpty() || QDir(dd) == QDir(spell::defaultDir()))
+            st.remove("spell/dir");
         else st.setValue("spell/dir", dd);
         st.setValue("spell/lang", dictLang->currentData().toString());
         for (const auto &[k, f] : *fonts) st.setValue(k, f);
@@ -800,10 +805,13 @@ void SettingsDialog::buildColorsPage(QFormLayout *form) {
         refresh();
         show();
     });
-    // OK keeps it (a user theme's file too); Cancel shows the theme of before again
+    // OK keeps it (a user theme's file too); Cancel shows the theme of before again, and so does
+    // Restore Defaults, which leaves the themes alone
     connect(this, &QDialog::accepted, this, [work] {
         theme::apply(*work);
         if (work->name != "Dark" && work->name != "Light") theme::save(*work);
     });
-    connect(this, &QDialog::rejected, this, [before = theme::current()] { theme::apply(before, false); });
+    connect(this, &QDialog::finished, this, [before = theme::current()](int r) {
+        if (r != Accepted) theme::apply(before, false);
+    });
 }

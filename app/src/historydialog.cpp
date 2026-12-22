@@ -77,12 +77,14 @@ HistoryDialog::HistoryDialog(TabPanel *tab) : QDialog(tab) {
     for (const auto &h : tab->s().history()) list->addItem(undoStepName(fs::q(h)));
     v->addWidget(list);
     v->addWidget(new QLabel(tr("Click a step to undo back to before it."), this));
-    connect(list, &QListWidget::itemClicked, this, [this, tab, list](QListWidgetItem *it) {
+    const auto back = [this, tab, list](QListWidgetItem *it) {
         const int steps = list->row(it);
-        if (steps <= 0) return;
+        if (steps <= 0 || !isVisible()) return; // a double click is a click and an activation
+        accept();
         tab->s().undo_to(size_t(steps));
         tab->reselect();
-        accept();
-    });
+    };
+    connect(list, &QListWidget::itemClicked, this, back);
+    connect(list, &QListWidget::itemActivated, this, back); // Enter
     resize(360, 420);
 }

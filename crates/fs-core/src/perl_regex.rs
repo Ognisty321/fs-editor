@@ -15,6 +15,7 @@ pub const MOD_S: i32 = 64;
 pub const MOD_X: i32 = 128;
 pub const NO_EMPTY_SUBEXPRESSIONS: i32 = 256;
 
+#[derive(Debug)]
 pub struct Regex {
     code: *mut pcre2_code_8,
     data: *mut pcre2_match_data_8,
@@ -351,6 +352,13 @@ impl Regex {
                 .map(|p| (p[0] != usize::MAX).then_some((p[0], p[1])))
                 .collect(),
         ))
+    }
+
+    /// The number of the group named `name`, if the pattern has it.
+    pub fn group_named(&self, name: &str) -> Option<usize> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let n = unsafe { pcre2_substring_number_from_name_8(self.code, name.as_ptr().cast()) };
+        usize::try_from(n).ok().filter(|n| *n > 0)
     }
 
     /// Replace up to `max_count` matches using a boost Perl format string

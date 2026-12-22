@@ -254,10 +254,13 @@ The GUI reads environment variables that let it be tested without user input. Sm
 | `FSED_SMOKE=file.png` | saves a screenshot of the window (or of the open dialog) and exits |
 | `FSED_SMOKE_MS` | time before the screenshot in ms (default 1000) |
 | `FSED_SMOKE_ROW=N` | selects row N (0-based, so 0 is grid line 1), which seeks the video like a click |
-| `FSED_SMOKE_ACTION=id;id` | runs menu commands in order, e.g. `styleManager`, `fontCollector`, `macro:Strip tags/Strip tags` |
+| `FSED_SMOKE_ACTION=id;id` | runs menu commands in order, e.g. `styleManager`, `fontCollector`, `macro:Strip tags/Strip tags`; a number between them waits that many ms (`detachVideo;500;viewOnlySubs`) |
+| `FSED_SMOKE_MONKEY=seed,steps` | uses the window at random for that many steps instead of taking the screenshot: commands, keys, the mouse, the dialogs' controls. Each step is noted in `<FSED_SMOKE>.steps.txt`, so a crash names what it was in; every 250 steps everything is undone and redone, and the run ends with code 3 when the lines are not the same again. Start it in a scratch folder on copies of files, with `audio/volume=0;video/volume=0` in `FSED_SMOKE_SET` |
+| `FSED_SMOKE_NAME=n` | settings of the run's own, for several runs side by side |
 | `FSED_SMOKE_TOOL=N` | enables visual tool N (0-based, in toolbar order under the video); needs `FSED_SMOKE_ROW` |
 | `FSED_SMOKE_CLICK=text` | clicks the button with this label in the open dialog |
 | `FSED_SMOKE_CLICK_MS` | when that click happens, in ms (default five sixths of `FSED_SMOKE_MS`): set it early to answer a question a file asks while it opens |
+| `FSED_SMOKE_TIME=0:00:10.05` | types that over the line's start time key by key and notes the time the line has then; needs `FSED_SMOKE_ROW` |
 | `FSED_SMOKE_EDITDBL=N` | double-clicks character N (0-based) of the line text in the edit box; needs `FSED_SMOKE_ROW` |
 | `FSED_SMOKE_DROP=file` | drops a file on the edit box |
 | `FSED_SMOKE_SET="key=value;..."` | sets options before start, e.g. `main/language=en` or `spell/lang=pl_PL`; `video/planes=false` converts frames on the CPU instead of in the shader |

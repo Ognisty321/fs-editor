@@ -21,6 +21,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
+#include <QStringListModel>
 #include <QTextCursor>
 #include <QVBoxLayout>
 
@@ -99,7 +100,13 @@ TranslationAssistant::TranslationAssistant(MainWindow *main, TabPanel *tab) : QD
         if (!m_busy) lineChanged();
     });
     connect(tab, &TabPanel::docChanged, this, [this] {
-        if (!m_busy) lineChanged(); // Aegisub starts the line over when its text changes elsewhere
+        if (m_busy || !m_tab) return;
+        // Aegisub starts the line over when its text changes elsewhere; an edit of another line
+        // leaves the translation typed so far and the video where they are
+        if (m_tab->active() == m_row && fs::q(m_tab->s().row(size_t(m_row)).text) == m_shown)
+            m_lineNo->setText(tr("Current line: %1/%2").arg(m_row + 1).arg(m_tab->s().row_count()));
+        else
+            lineChanged();
     });
 }
 
@@ -150,7 +157,7 @@ void TranslationAssistant::lineChanged() {
 
 void TranslationAssistant::display() {
     const auto b = blocks();
-    const QString text = fs::q(m_tab->s().row(size_t(m_row)).text);
+    const QString text = m_shown = fs::q(m_tab->s().row(size_t(m_row)).text);
     m_lineNo->setText(tr("Current line: %1/%2").arg(m_row + 1).arg(m_tab->s().row_count()));
     m_original->setCurrentCharFormat({}); // the last highlight would carry over to the whole text
     m_original->setPlainText(text);
@@ -260,15 +267,13 @@ StylingAssistant::StylingAssistant(MainWindow *main, TabPanel *tab) : QDialog(ma
     m_text->setReadOnly(true);
     m_text->setFixedHeight(64);
     m_styles = new QListWidget(this);
-    QStringList names;
-    for (const auto &s : tab->s().styles()) names << fs::q(s.name);
-    m_styles->addItems(names);
     m_name = new QLineEdit(this);
     // Aegisub completes the typed prefix to the first matching style
-    auto *c = new QCompleter(names, m_name);
+    auto *c = new QCompleter(QStringList(), m_name);
     c->setCaseSensitivity(Qt::CaseInsensitive);
     c->setCompletionMode(QCompleter::InlineCompletion);
     m_name->setCompleter(c);
+    loadStyles();
     m_seek = new QCheckBox(tr("Seek video to line start time"), this);
     m_seek->setChecked(QSettings().value("styling/seek", true).toBool());
     auto *playAudio = new QPushButton(tr("Play audio"), this), *playVideo = new QPushButton(tr("Play video"), this);
@@ -315,7 +320,23 @@ StylingAssistant::StylingAssistant(MainWindow *main, TabPanel *tab) : QDialog(ma
     connect(playAudio, &QPushButton::clicked, this, [this] { runCommand("styPlayAudio"); });
     connect(playVideo, &QPushButton::clicked, this, [this] { runCommand("styPlayVideo"); });
     connect(tab, &TabPanel::activeChanged, this, &StylingAssistant::lineChanged);
+    connect(tab, &TabPanel::docChanged, this, [this] {
+        if (!m_tab) return;
+        loadStyles(); // one added or renamed meanwhile can be set too
+        const QString text = m_tab->active() < 0 ? QString() : fs::q(m_tab->s().row(size_t(m_tab->active())).text);
+        if (m_text->toPlainText() != text) m_text->setPlainText(text);
+    });
     lineChanged();
+}
+
+void StylingAssistant::loadStyles() {
+    QStringList names;
+    for (const auto &s : m_tab->s().styles()) names << fs::q(s.name);
+    if (names == m_names) return;
+    m_names = names;
+    m_styles->clear();
+    m_styles->addItems(names);
+    if (auto *model = qobject_cast<QStringListModel *>(m_name->completer()->model())) model->setStringList(names);
 }
 
 void StylingAssistant::runCommand(const QString &id) {

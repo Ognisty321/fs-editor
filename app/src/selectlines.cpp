@@ -137,11 +137,15 @@ void SelectLinesDialog::apply(const QList<TabPanel *> &tabs) {
     m_find->setCurrentText(text);
     m_find->blockSignals(false);
     size_t n = 0;
-    for (auto *tab : tabs) n += applyTo(tab);
+    for (auto *tab : tabs) {
+        const auto hits = applyTo(tab);
+        if (!hits) return; // a pattern that is wrong is so in every tab: told once
+        n += *hits;
+    }
     m_main->status(tr("Selected %1 lines").arg(n));
 }
 
-size_t SelectLinesDialog::applyTo(TabPanel *tab) {
+std::optional<size_t> SelectLinesDialog::applyTo(TabPanel *tab) {
     auto &s = tab->s();
     const int field = m_field->currentIndex();
     fsb::FindSpec spec;
@@ -175,7 +179,7 @@ size_t SelectLinesDialog::applyTo(TabPanel *tab) {
                                                         : QRegularExpression::CaseInsensitiveOption);
         if (!re.isValid()) {
             m_main->error(re.errorString());
-            return 0;
+            return std::nullopt;
         }
         for (size_t i = 0; i < spans.size(); ++i) {
             const QString t = fs::fmtTime(field == 4 ? spans[i].start : spans[i].end);
@@ -186,7 +190,7 @@ size_t SelectLinesDialog::applyTo(TabPanel *tab) {
             for (size_t r : s.find_all(spec)) hit[r] = true;
         } catch (const rust::Error &e) {
             m_main->error(QString::fromUtf8(e.what()));
-            return 0;
+            return std::nullopt;
         }
     }
     // lines hidden by the filter or a folded tree are left alone (Kainote): no action reaches what is not shown

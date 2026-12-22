@@ -4,6 +4,7 @@
 #pragma once
 
 #include "bridge.h"
+#include "dialogutil.h"
 #include "mainwindow.h"
 
 #include <QElapsedTimer>
@@ -33,6 +34,7 @@ namespace spell {
 fsb::Speller *get(); // nullptr when disabled or no dictionary could be loaded
 void reload();       // after a settings change: reload the dictionary, re-highlight
 QString dir();
+QString defaultDir(); // next to the program
 QStringList languages(const QString &in = {}); // of the dictionaries in a folder: the one set, unless given
 // "polski (pl_PL)", the code as data
 void fillLanguages(QComboBox *box, const QString &current, const QString &in = {});
@@ -57,6 +59,7 @@ class TimeEdit : public QLineEdit {
 public:
     explicit TimeEdit(QWidget *parent = nullptr);
     void setFrames(bool on);
+    bool frames() const { return m_frames; }
     void setMs(qint64 ms, qint64 frame);
     qint64 ms() const;      // -1 when invalid
     qint64 frame() const;
@@ -64,8 +67,13 @@ signals:
     void edited();
 protected:
     void wheelEvent(QWheelEvent *) override;
+    void keyPressEvent(QKeyEvent *) override;
+    void contextMenuEvent(QContextMenuEvent *) override;
 private:
+    void showTime(const QString &time);
+    bool pasteTime();
     bool m_frames = false;
+    WheelNotches m_wheel;
 };
 
 class SubsTextEdit : public QPlainTextEdit {
@@ -103,6 +111,7 @@ private:
     QString m_sameWordOf; // the double-clicked word m_sameWord marks
     QLabel *m_calltip = nullptr;
     QCompleter *m_completer;
+    WheelNotches m_wheel;
     QSyntaxHighlighter *m_highlighter;
     bool m_templateLine = false;
 };
@@ -140,7 +149,7 @@ private:
     void setColorTag(int which, bool sampler = false); // sampler: Kainote's colour sampler
     void toggleTag(const QString &name);
     fsb::StyleData lineStyle() const;
-    void configureTagButton(int index);
+    void configureTagButton(int index, bool added = false); // added: just now, so Cancel drops it
     void wrapFields();
 
     TabPanel *m_tab;

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "bridge.h"
+#include "dialogutil.h"
 #include "hydra.h"
 
 #include <QObject>
@@ -176,6 +177,7 @@ private:
     int m_vecRow = -1;
     std::vector<std::pair<std::pair<int, int>, QPointF>> m_vecStart;
     int m_dragId = 0;
+    WheelNotches m_wheel;
     QString m_amend;
     QStackedWidget *m_sub = nullptr;
     int m_shiftWhat = 47; // all but drawing points

@@ -5,13 +5,13 @@
 #pragma once
 
 #include "bridge.h"
+#include "dialogutil.h"
 #include "mainwindow.h"
 #include "rhiquad.h"
 
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QImage>
-#include <QRhiWidget>
 #include <QThread>
 #include <QWidget>
 #include <array>
@@ -105,7 +105,7 @@ private:
     std::shared_ptr<VideoMedia> m_media;
 };
 
-class VideoView : public QRhiWidget {
+class VideoView : public RhiView {
     Q_OBJECT
 public:
     explicit VideoView(class VideoBox *box);
@@ -155,6 +155,7 @@ private:
     double m_shrink = 1; // 0.1..1 of the fitted size, below 1 only with the whole frame shown
     QPointF m_zoomDragStart;
     bool m_zoomDragging = false;
+    WheelNotches m_wheel;
     QPointF m_panFrom; // a zoomed frame dragged (Kainote moves its zoom rectangle)
     QRectF m_panZoom;
     bool m_panning = false;
@@ -313,6 +314,7 @@ private:
     VideoView *m_view;
     VisualTools *m_tools;
     bool m_toolsShown = false; // whether the tool's handles were on the last frame
+    WheelNotches m_wheel; // over the panel: the volume
     QSlider *m_seek, *m_volume;
     QLineEdit *m_timeField;
     QWidget *m_controls, *m_toolRow;

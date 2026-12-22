@@ -129,7 +129,7 @@ TabPanel::TabPanel(MainWindow *main) : QWidget(main), m_main(main), m_session(fs
         fitVideo();
     });
     connect(m_audio, &AudioBox::opened, this, [this] {
-        if (!m_audio->path().isEmpty()) s().set_project_value("Audio File", fs::Utf8(m_audio->path()));
+        noteAudio();
         applyLayout();
     });
 
@@ -245,10 +245,13 @@ bool TabPanel::openSubs(const QString &path, const QString &encoding) {
     };
     const QString named = fs::q(s().project_value("Video File"));
     const QString dummy = named.startsWith("?dummy") && named != m_video->dummySpec() ? named : QString();
+    const QString namedAudio = fs::q(s().project_value("Audio File"));
+    const bool blank = namedAudio.startsWith("dummy-audio:");
+    const QString dummyAudio = blank && namedAudio != m_audio->dummySpec() ? namedAudio : QString();
     QString video = resolve("Video File"), audio = resolve("Audio File"), keyframes = resolve("Keyframes File"),
             timecodes = resolve("Timecodes File");
     // the audio the script names stays, or loads, in place of its video's
-    const bool ownAudio = !audio.isEmpty() && !same(audio, video);
+    bool ownAudio = blank || (!audio.isEmpty() && !same(audio, video));
     if (same(video, m_video->path())) video.clear();
     if (same(audio, m_audio->path()) || same(audio, video)) audio.clear();
     if (same(keyframes, m_keyframesPath)) keyframes.clear();
@@ -257,14 +260,22 @@ bool TabPanel::openSubs(const QString &path, const QString &encoding) {
                            .value("video/linkedFiles", QSettings().value("video/openWithSubs", true).toBool() ? 1 : 0)
                            .toInt();
     bool load = linked == 1;
-    if (linked == 2 && !(dummy + video + audio + keyframes + timecodes).isEmpty()) {
+    if (linked == 2 && !(dummy + video + dummyAudio + audio + keyframes + timecodes).isEmpty()) {
         QString q = tr("Do you want to load the associated files?") + "\n";
         if (!dummy.isEmpty()) q += "\n" + tr("Load dummy video: %1").arg(dummy);
         if (!video.isEmpty()) q += "\n" + tr("Load video file: %1").arg(QDir::toNativeSeparators(video));
+        if (!dummyAudio.isEmpty()) q += "\n" + tr("Load audio file: %1").arg(dummyAudio);
         if (!audio.isEmpty()) q += "\n" + tr("Load audio file: %1").arg(QDir::toNativeSeparators(audio));
         if (!timecodes.isEmpty()) q += "\n" + tr("Load timecodes file: %1").arg(QDir::toNativeSeparators(timecodes));
         if (!keyframes.isEmpty()) q += "\n" + tr("Load keyframes file: %1").arg(QDir::toNativeSeparators(keyframes));
         load = QMessageBox::question(this, tr("Load files?"), q) == QMessageBox::Yes;
+    }
+    if (load && !trustScripts({video, audio})) {
+        if (fsb::is_media_script(fs::Utf8(video))) video.clear();
+        if (fsb::is_media_script(fs::Utf8(audio))) {
+            audio.clear();
+            ownAudio = false;
+        }
     }
     if (load) {
         if (!dummy.isEmpty()) m_video->openDummy(dummy);
@@ -273,13 +284,59 @@ bool TabPanel::openSubs(const QString &path, const QString &encoding) {
                                                      fs::q(s().project_value("Video AR Value")).toDouble());
             openVideo(video, fs::q(s().project_value("Video Position")).toLongLong(), ar, !ownAudio);
         }
+        if (!dummyAudio.isEmpty()) m_audio->openDummy(dummyAudio);
         if (!audio.isEmpty()) openAudio(audio);
         if (!keyframes.isEmpty()) openKeyframes(keyframes);
         if (!timecodes.isEmpty()) openTimecodes(timecodes);
     }
     emit titleChanged();
     m_main->loadLocalScripts(this);
+    logProblems(QFileInfo(path).fileName());
     return true;
+}
+
+// What the file had that could not be read goes to the log window, which comes up for it: such
+// lines are not in the grid, and nothing else would tell that they are there.
+void TabPanel::logProblems(const QString &name) {
+    const auto problems = s().load_problems(50);
+    if (!problems.count) return;
+    QStringList log{tr("%1: lines that could not be read in full: %2").arg(name).arg(problems.count)};
+    for (const fsb::LoadProblem &p : problems.first) {
+        const QString what = fs::q(p.what);
+        log << "    " + tr("line %1: %2").arg(p.line).arg(
+            p.kind == 0   ? tr("a second section %1; it stays in the file, but only the first one is used").arg(what)
+            : p.kind == 1 ? tr("neither a subtitle nor a style; it stays in the file, but is not shown")
+            : p.kind == 2 ? tr("an unknown kind of line, \"%1\"; it stays in the file, but is not shown").arg(what)
+            : p.kind == 3 ? tr("a style that ends too early; read as far as it goes")
+                          : tr("a subtitle line that ends too early; read as far as it goes"));
+    }
+    if (problems.count > problems.first.size())
+        log << "    " + tr("and %1 more").arg(problems.count - problems.first.size());
+    m_main->log(log.join('\n'));
+}
+
+// Aegisub's: an AviSynth script (here a VapourSynth one too) is a program, and subtitles are no
+// place to expect one. Those among `files` run only once the user trusts who wrote them.
+bool TabPanel::trustScripts(const QStringList &files, bool bySession) {
+    QStringList scripts;
+    for (const QString &f : files)
+        if (const QString shown = "    " + QDir::toNativeSeparators(f); fsb::is_media_script(fs::Utf8(f)) && !scripts.contains(shown))
+            scripts << shown;
+    if (scripts.isEmpty()) return true;
+    const QString ask =
+        bySession ? tr("The session file names AviSynth or VapourSynth scripts. Such scripts can execute arbitrary "
+                       "code with your user permissions. Only load them if you trust the session's author."
+                       "\n\nList of scripts:\n\n%1\n\nDo you want to load them now?")
+                  : tr("The subtitle file comes with AviSynth or VapourSynth scripts. Such scripts can execute arbitrary "
+                       "code with your user permissions. Only load them if you trust the subtitles' author. They are "
+                       "not required to view or edit the subtitle file.\n\nList of scripts:\n\n%1\n\nDo you want to "
+                       "load them now?");
+    QMessageBox box(QMessageBox::Warning, tr("Load linked scripts?"), ask.arg(scripts.join('\n')),
+                    QMessageBox::Yes | QMessageBox::No, this);
+    box.button(QMessageBox::Yes)->setText(tr("Trust the author && load"));
+    box.button(QMessageBox::No)->setText(tr("Do not load"));
+    box.setDefaultButton(QMessageBox::No);
+    return box.exec() == QMessageBox::Yes;
 }
 
 // Aegisub's style catalog of each imported format: the lines show, and convert to ASS, with its styles
@@ -353,6 +410,7 @@ bool TabPanel::openEmbedded(const QString &video, int index) {
     changed();
     setActive(0);
     emit titleChanged();
+    logProblems(QFileInfo(video).fileName());
     return true;
 }
 
@@ -410,6 +468,7 @@ void TabPanel::clearSubs() {
     updateVideoContext();
     if (!m_video->dummySpec().isEmpty()) s().set_project_value("Video File", fs::Utf8(m_video->dummySpec()));
     if (!m_video->path().isEmpty()) s().set_project_value("Video File", fs::Utf8(m_video->path()));
+    noteAudio();
     m_sel.clear();
     m_active = 0;
     m_edit->load(-1); // forget the revert text of the old file
@@ -765,6 +824,12 @@ void TabPanel::openDummyVideo(const QString &spec) {
 void TabPanel::openAudio(const QString &path) {
     m_audio->open(path);
     m_main->addRecent("audio", path);
+}
+
+// The audio open is the script's from now on: a file, or a blank one by Aegisub's name for it.
+void TabPanel::noteAudio() {
+    const QString name = m_audio->path().isEmpty() ? m_audio->dummySpec() : m_audio->path();
+    if (!name.isEmpty()) s().set_project_value("Audio File", fs::Utf8(name));
 }
 
 void TabPanel::openBlankAudio(qint64 ms, bool noise) { m_audio->openBlank(ms, noise); }

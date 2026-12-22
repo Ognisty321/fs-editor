@@ -32,6 +32,7 @@ private:
     void store(QSettings &st) const; // shift-page values, also used for profiles
     void restore(QSettings &st);
     void updateEnabled();            // frames / marker options need video or audio
+    void updateTimeField();          // frames only while "Frames" is ticked and a video has them
     void remember(int lines);        // Aegisub's shift history: the last 50, newest first
     void refreshHistory();
     std::vector<size_t> rows(int which, const QString &styles) const;

@@ -128,7 +128,7 @@ impl Karaoke {
                 break;
             }
             match c {
-                '{' => in_tag = true,
+                '{' if raw[b..].contains('}') => in_tag = true, // one nothing closes is text
                 '}' if in_tag => in_tag = false,
                 _ if !in_tag => seen += c.len_utf16(),
                 _ => {}
@@ -205,7 +205,7 @@ impl Karaoke {
         }
     }
 
-    /// Split every syllable into one syllable per character (spaces stay
+    /// Split every syllable into one syllable per character (spaces and `\N`, `\n`, `\h` stay
     /// attached to the preceding character), dividing durations evenly.
     pub fn split_characters(&mut self) {
         let mut out = Vec::new();
@@ -221,10 +221,17 @@ impl Karaoke {
                 continue;
             }
             let mut pieces: Vec<String> = Vec::new();
-            for c in s.text.chars() {
+            let mut chars = s.text.chars().peekable();
+            while let Some(c) = chars.next() {
+                // a line break or a hard space, two characters that stay one
+                let escape = (c == '\\').then(|| chars.next_if(|n| matches!(n, 'N' | 'n' | 'h')));
+                let escape = escape.flatten();
                 match pieces.last_mut() {
-                    Some(p) if c.is_whitespace() => p.push(c),
+                    Some(p) if c.is_whitespace() || escape.is_some() => p.push(c),
                     _ => pieces.push(c.to_string()),
+                }
+                if let Some(p) = pieces.last_mut() {
+                    p.extend(escape);
                 }
             }
             if pieces.len() <= 1 {
@@ -349,5 +356,10 @@ mod tests {
         assert_eq!(k.text(), r"{\k15}a{\k15}b{\k100}c");
         k.set_kind("kf");
         assert!(k.text().starts_with(r"{\kf15}"));
+        let e = |text| Event::dialogue(Time(0), Time(1000), "Default", text);
+        let mut k = Karaoke::from_event(&e(r"{\k100}a\Nb \hc\x"));
+        k.split_characters();
+        let parts: Vec<&str> = k.syls.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(parts, [r"a\N", r"b \h", "c", r"\", "x"]);
     }
 }

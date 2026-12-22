@@ -162,7 +162,13 @@ void MainWindow::editHotkeys() {
         it->setData(0, Qt::UserRole, QVariant::fromValue(QPointer<QAction>(a)));
     }
     list->sortItems(1, Qt::AscendingOrder);
+    // the keys stay in sight next to a long macro name
+    list->header()->setStretchLastSection(false);
+    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     const auto refresh = [list] {
+        // the columns are fitted once at the end: fitted to the contents they were measured again,
+        // every line of them, for each line changed (a second for each key set)
+        for (int c : {1, 2}) list->header()->setSectionResizeMode(c, QHeaderView::Fixed);
         for (int i = 0; i < list->topLevelItemCount(); ++i) {
             auto *it = list->topLevelItem(i);
             const auto a = it->data(0, Qt::UserRole).value<QPointer<QAction>>();
@@ -173,12 +179,9 @@ void MainWindow::editHotkeys() {
             f.setBold(a->shortcuts() != defaultKeys(a));
             it->setFont(2, f);
         }
+        for (int c : {1, 2}) list->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     };
     refresh();
-    // the keys stay in sight next to a long macro name
-    list->header()->setStretchLastSection(false);
-    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int c : {1, 2}) list->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     connect(filter, &QLineEdit::textChanged, &d, [list](const QString &s) {
         for (int i = 0; i < list->topLevelItemCount(); ++i) {
             auto *it = list->topLevelItem(i);

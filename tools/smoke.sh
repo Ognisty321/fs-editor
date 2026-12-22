@@ -66,6 +66,11 @@ fi
 # a video and an audio that are no one's files, with a line picked: the video and audio panels draw
 run media FSED_SMOKE_ACTION="openDummy;blankAudio" FSED_SMOKE_CLICK="OK" FSED_SMOKE_ROW=1 FSED_SMOKE_MS=5000 -- "$subs"
 
+# a time typed into the edit box is the time the line gets, its zeros too
+if run time FSED_SMOKE_ROW=1 FSED_SMOKE_TIME=0:00:10.05 -- "$subs"; then
+    grep -q "^start: 0:00:10.05, shown: 0:00:10.05" "$out/time.log" || fail "time: $(grep '^start:' "$out/time.log")"
+fi
+
 # each window a menu command opens
 for id in styleManager properties fontCollector findReplace selectLines settings hotkeys resample attachments \
     spellChecker shiftTimes history automationManager kanjiTimer stylingAssistant translationAssistant; do

@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui GuiPrivate Widgets Concurrent Network ShaderTools Svg LinguistTools)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui GuiPrivate Widgets WidgetsPrivate Concurrent Network ShaderTools Svg LinguistTools)
 qt_standard_project_setup()
 
 # Rust core + cxx bridge, built by cargo through Corrosion.
@@ -72,6 +72,7 @@ qt_add_executable(fsed WIN32 MACOSX_BUNDLE
     src/associations.h src/associations.cpp
     src/icons.h src/icons.cpp
     src/updates.h src/updates.cpp
+    src/smokemonkey.h src/smokemonkey.cpp
 )
 qt_add_shaders(fsed "shaders"
     PREFIX "/"
@@ -111,11 +112,13 @@ elseif(APPLE)
     # shortcut: framework list from cpal's coreaudio backend, not yet linked on a real Mac.
     target_link_libraries(fs_bridge INTERFACE "-framework CoreAudio" "-framework AudioToolbox" "-framework CoreFoundation")
 endif()
-target_link_libraries(fsed PRIVATE fs_bridge Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Svg)
+target_link_libraries(fsed PRIVATE fs_bridge Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Widgets Qt6::WidgetsPrivate Qt6::Concurrent Qt6::Network Qt6::Svg)
 # the version the About window shows and the update check compares
 target_compile_definitions(fsed PRIVATE FS_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(fsed PRIVATE /utf-8 /W4 /permissive-)
+    # Qt's private headers draw "unreachable code" from its own qnumeric.h
+    set_source_files_properties(src/rhiquad.cpp PROPERTIES COMPILE_OPTIONS /wd4702)
     # LuaJIT's msvcbuild objects ask for the static CRT; the app uses /MD everywhere else.
     target_link_options(fsed PRIVATE /NODEFAULTLIB:LIBCMT)
     target_link_libraries(fsed PRIVATE dbghelp)

@@ -99,6 +99,8 @@ impl Session {
     }
 }
 
+/// The syllables `text` would have on a line from `start` to `end` (a proposed split, before it
+/// is written).
 pub fn syllables_of(text: &str, start: i64, end: i64) -> Vec<Syllable> {
     let ev = Event::dialogue(Time(start), Time(end), "", text);
     bar_syllables(&Karaoke::from_event(&ev))

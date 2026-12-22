@@ -4,12 +4,27 @@
 #pragma once
 
 #include <QRectF>
+#include <QRhiWidget>
 #include <QSize>
 #include <QString>
 #include <initializer_list>
 #include <memory>
 #include <rhi/qrhi.h>
 #include <vector>
+
+// The base of the views drawn on the graphics card. A view that changes windows (full screen, the
+// detached video) lets go of all it had on the QRhi of the window left, but QRhiWidget keeps that
+// one's address until the view is painted in the new window. The QRhi goes with its window, so a
+// view that changes windows again or is deleted before that (full screen left and entered again
+// with the video hidden, a tab closed right after it) would have a deleted one called, and one
+// made anew at the same address would be taken for it. Here the view forgets it as it leaves.
+class RhiView : public QRhiWidget {
+public:
+    using QRhiWidget::QRhiWidget;
+
+protected:
+    bool event(QEvent *e) override;
+};
 
 class RhiQuad {
 public:

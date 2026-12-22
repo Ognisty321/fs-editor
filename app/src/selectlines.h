@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QDialog>
+#include <optional>
 
 class TabPanel;
 class MainWindow;
@@ -16,8 +17,8 @@ public:
     explicit SelectLinesDialog(MainWindow *main);
 private:
     void apply(const QList<TabPanel *> &tabs);
-    size_t applyTo(TabPanel *tab); // the lines selected
-    void chooseStyles();           // Kainote's "+": the styles picked, as a regex for the Styles field
+    std::optional<size_t> applyTo(TabPanel *tab); // the lines selected, none when the pattern is wrong
+    void chooseStyles(); // Kainote's "+": the styles picked, as a regex for the Styles field
     MainWindow *m_main;
     QComboBox *m_find;
     QRadioButton *m_with, *m_without;

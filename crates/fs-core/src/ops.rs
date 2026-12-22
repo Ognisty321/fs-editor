@@ -5,12 +5,14 @@
 
 use std::cmp::Ordering;
 use std::ops::Range;
+use std::sync::{Arc, Mutex};
 
-use regex::{Captures, Regex, RegexBuilder};
+use regex::{Regex, RegexBuilder};
 
 use crate::ass::Document;
 use crate::color::{Color, MatrixConversion};
 use crate::model::{Event, EventKind};
+use crate::perl_regex::{self, Groups};
 use crate::tags::{self, Block, DrawCmd, Line, Tag};
 use crate::time::Time;
 use crate::vfr::{Framerate, TimeType};
@@ -145,8 +147,8 @@ pub fn change_fps(doc: &mut Document, from: &Framerate, to: &Framerate) {
         ns + ((ne - ns) as f64 * dist) as i64
     };
     let cs = |t: i64| t.div_euclid(10) * 10;
-    for i in 0..doc.event_count() {
-        let ev = doc.event_mut(i).unwrap();
+    let all: Vec<usize> = (0..doc.event_count()).collect();
+    doc.map_events(&all, |_, _, ev| {
         let (old_start, old_end) = (cs(ev.start.ms()), cs(ev.end.ms()));
         let new_start = cs(convert(ev.start.ms()));
         let new_end = cs(convert(ev.end.ms()) + 9);
@@ -194,10 +196,11 @@ pub fn change_fps(doc: &mut Document, from: &Framerate, to: &Framerate) {
                 t.set_args(a);
             }
         });
-        ev.text = line.to_text();
-        ev.start = Time(new_start.max(0));
-        ev.end = Time(new_end.max(0));
-    }
+        let mut new = ev.with_text(line.to_text());
+        new.start = Time(new_start.max(0));
+        new.end = Time(new_end.max(0));
+        (new != *ev).then_some(new)
+    });
 }
 
 /// Snap start/end times to frame boundaries so every line starts and ends
@@ -300,9 +303,85 @@ pub struct Filter {
     pub invert: bool,
 }
 
+/// What a search runs on. The regex crate takes no longer than the text is long, whatever the
+/// pattern; a pattern it does not take and Aegisub's boost does (`(?<=a)b`, `(?!a)`, `(.)\1`, a
+/// `{` that counts nothing, as in `{\\an8}`) goes to that syntax on PCRE2, as a script's `re` does.
+#[derive(Debug, Clone)]
+enum Engine {
+    Linear(Regex),
+    Perl(Arc<Mutex<perl_regex::Regex>>),
+}
+
+/// A pattern neither engine takes, with what is wrong with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadPattern(String);
+
+impl std::fmt::Display for BadPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BadPattern {}
+
+impl Engine {
+    fn new(pattern: &str, case_sensitive: bool) -> Result<Engine, BadPattern> {
+        if let Ok(re) = RegexBuilder::new(pattern)
+            .case_insensitive(!case_sensitive)
+            .build()
+        {
+            return Ok(Engine::Linear(re));
+        }
+        let flags = if case_sensitive { 0 } else { perl_regex::ICASE };
+        match perl_regex::Regex::new(pattern, flags) {
+            Ok(re) => Ok(Engine::Perl(Arc::new(Mutex::new(re)))),
+            Err(e) => Err(BadPattern(e)),
+        }
+    }
+
+    /// The first match from byte `at` on, the text before it seen by what looks back, and its
+    /// groups when `groups`. A match PCRE2 gives up on (its limit on backtracking) is none.
+    fn find_at(&self, hay: &str, at: usize, groups: bool) -> Option<(Range<usize>, Groups)> {
+        match self {
+            Engine::Linear(re) => {
+                let m = re.find_at(hay, at)?;
+                // the groups cost a second search, only where a replacement uses them
+                let g = groups
+                    .then(|| re.captures_at(hay, m.start()))
+                    .flatten()
+                    .map(|c| c.iter().map(|g| g.map(|g| (g.start(), g.end()))).collect());
+                Some((m.range(), g.unwrap_or_default()))
+            }
+            Engine::Perl(re) => {
+                let mut re = re.lock().unwrap_or_else(|e| e.into_inner());
+                let g = re.search(hay.as_bytes(), at, false).ok().flatten()?;
+                let (s, e) = g[0]?;
+                Some((s..e.max(s), g))
+            }
+        }
+    }
+
+    fn is_match(&self, hay: &str) -> bool {
+        match self {
+            Engine::Linear(re) => re.is_match(hay),
+            Engine::Perl(_) => self.find_at(hay, 0, false).is_some(),
+        }
+    }
+
+    fn group_named(&self, name: &str) -> Option<usize> {
+        match self {
+            Engine::Linear(re) => re.capture_names().position(|n| n == Some(name)),
+            Engine::Perl(re) => re
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .group_named(name),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TextMatcher {
-    regex: Regex,
+    regex: Engine,
     /// Which field to search.
     pub field: Field,
     /// Match against text with tags stripped.
@@ -328,17 +407,14 @@ impl TextMatcher {
         is_regex: bool,
         case_sensitive: bool,
         field: Field,
-    ) -> Result<Self, regex::Error> {
+    ) -> Result<Self, BadPattern> {
         let pat = if is_regex {
             pattern.to_string()
         } else {
             regex::escape(pattern)
         };
-        let regex = RegexBuilder::new(&pat)
-            .case_insensitive(!case_sensitive)
-            .build()?;
         Ok(TextMatcher {
-            regex,
+            regex: Engine::new(&pat, case_sensitive)?,
             field,
             strip_tags: false,
             only_tags: false,
@@ -373,7 +449,8 @@ impl TextMatcher {
     }
 
     /// `f` for each match in `text`, a value of the field, from byte `from` on, as a range of
-    /// `text`, with the text matched and its groups when `groups`, until `f` says stop. With
+    /// `text`, with the text searched, the match there and its groups when `groups`, until `f`
+    /// says stop. With
     /// `strip_tags` the text is searched without its `{...}` blocks (Aegisub's skip tags: a match
     /// may span a block, `^` and `$` are the ends of what shows); with `only_tags`, inside each
     /// block.
@@ -382,11 +459,11 @@ impl TextMatcher {
         text: &str,
         from: usize,
         groups: bool,
-        mut f: impl FnMut(Range<usize>, &str, Option<&Captures>) -> bool,
+        mut f: impl FnMut(Range<usize>, &str, Range<usize>, &Groups) -> bool,
     ) {
         if self.field != Field::Text || !(self.strip_tags || self.only_tags) {
             scan(&self.regex, text, from, groups, |m, c| {
-                f(m.clone(), &text[m], c)
+                f(m.clone(), text, m, c)
             });
         } else if self.only_tags {
             for b in tags::block_spans(text) {
@@ -394,7 +471,7 @@ impl TextMatcher {
                 let block = &text[b.clone()];
                 if b.end >= from
                     && !scan(&self.regex, block, at, groups, |m, c| {
-                        f(b.start + m.start..b.start + m.end, &block[m], c)
+                        f(b.start + m.start..b.start + m.end, block, m, c)
                     })
                 {
                     return;
@@ -418,7 +495,7 @@ impl TextMatcher {
             };
             scan(&self.regex, &hay, at, groups, |m, c| {
                 let s = back(m.start, false);
-                f(s..back(m.end, true).max(s), &hay[m], c)
+                f(s..back(m.end, true).max(s), &hay, m, c)
             });
         }
     }
@@ -426,11 +503,17 @@ impl TextMatcher {
     /// The first match in `text`, a value of the field, from byte `from` on (Find next).
     pub fn find_at(&self, text: &str, from: usize) -> Option<Range<usize>> {
         let mut hit = None;
-        self.each_match(text, from, false, |m, _, _| {
+        self.each_match(text, from, false, |m, _, _, _| {
             hit = Some(m);
             false
         });
         hit
+    }
+
+    /// Every match in `text`, a value of the field, in one pass, until `f` says stop: the ones
+    /// Replace all replaces.
+    pub fn matches(&self, text: &str, mut f: impl FnMut(Range<usize>) -> bool) {
+        self.each_match(text, 0, false, |m, _, _, _| f(m));
     }
 
     pub fn is_match(&self, ev: &Event) -> bool {
@@ -510,28 +593,26 @@ pub fn anchored(pattern: &str, is_regex: bool, start: bool, end: bool) -> String
 /// `f` for each match of `re` in `hay` from byte `at` on, as `captures_iter` has them (no empty
 /// match where the one before ended), with its groups when `groups`; false when `f` stopped it.
 fn scan(
-    re: &Regex,
+    re: &Engine,
     hay: &str,
     mut at: usize,
     groups: bool,
-    mut f: impl FnMut(Range<usize>, Option<&Captures>) -> bool,
+    mut f: impl FnMut(Range<usize>, &Groups) -> bool,
 ) -> bool {
     let mut last = None;
     while at <= hay.len() {
-        let Some(m) = re.find_at(hay, at) else {
+        let Some((m, g)) = re.find_at(hay, at, groups) else {
             break;
         };
-        at = m.end();
+        at = m.end;
         if m.is_empty() {
             at += hay[at..].chars().next().map_or(1, char::len_utf8);
-            if last == Some(m.start()) {
+            if last == Some(m.start) {
                 continue;
             }
         }
-        last = Some(m.end());
-        // the groups cost a second search, only where a replacement uses them
-        let c = groups.then(|| re.captures_at(hay, m.start())).flatten();
-        if !f(m.range(), c.as_ref()) {
+        last = Some(m.end);
+        if !f(m, &g) {
             return false;
         }
     }
@@ -543,68 +624,121 @@ fn scan(
 fn shown(text: &str) -> (String, Vec<(usize, usize, usize)>) {
     let (mut hay, mut runs, mut i) = (String::with_capacity(text.len()), Vec::new(), 0);
     while i < text.len() {
-        let open = text[i..].find('{').map_or(text.len(), |k| i + k);
+        // a `{` nothing closes is text, as in strip_tags
+        let block = text[i..].find('{').and_then(|k| {
+            let open = i + k;
+            Some((open, open + text[open..].find('}')? + 1))
+        });
+        let (open, next) = block.unwrap_or((text.len(), text.len()));
         if open > i {
             runs.push((hay.len(), i, open - i));
             hay.push_str(&text[i..open]);
         }
-        // an unclosed block hides the rest
-        i = text[open..].find('}').map_or(text.len(), |k| open + k + 1);
+        i = next;
     }
     (hay, runs)
 }
 
-/// `rep` read as Aegisub's replacement (boost's Perl format): `$1a` is group 1, then "a" (the
-/// regex crate would look for a group named "1a"); `\1` to `\9` are groups too, unless they open
-/// a colour or alpha tag (`\1c`, `\3a`, which Aegisub would read as a group and a letter); `\\`
-/// is one backslash and `\$` a dollar. Any other backslash stays, so `\N` is still a line break
-/// (Aegisub drops it and leaves "N"). `$name` is the group of that name when the pattern has
-/// one (`named`), else the text it is: "$USD" stays "$USD".
-fn perl_groups(rep: &str, named: &dyn Fn(&str) -> bool) -> String {
-    let (mut out, mut rest) = (String::with_capacity(rep.len()), rep);
-    while let Some(i) = rest.find(['$', '\\']) {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        if rest.as_bytes()[i] == b'\\' {
-            let group = after.starts_with(|c: char| ('1'..='9').contains(&c))
-                && !after[1..].starts_with(['c', 'a']);
-            if group {
-                out.push_str(&format!("${{{}}}", &after[..1]));
-                rest = &after[1..];
-            } else if let Some(r) = after.strip_prefix('\\') {
-                out.push('\\');
-                rest = r;
-            } else if let Some(r) = after.strip_prefix('$') {
-                out.push_str("$$");
-                rest = r;
-            } else {
-                out.push('\\');
-                rest = after;
-            }
-            continue;
-        }
-        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
-        // what the regex crate would read as one group name
-        let word = (after.bytes())
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            .count();
-        if digits == 0 && word > 0 && !named(&after[..word]) {
-            out.push_str("$$");
-            rest = after;
-        } else if let Some(r) = after.strip_prefix('$') {
-            out.push_str("$$");
-            rest = r;
-        } else if digits > 0
-            && after[digits..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-        {
-            out.push_str(&format!("${{{}}}", &after[..digits]));
-            rest = &after[digits..];
-        } else {
-            out.push('$');
-            rest = after;
+/// A part of a replacement: text as it is, a group of the match, or the case of what follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Piece {
+    Text(String),
+    Group(usize),
+    /// `\U` and `\L`, or `\E` for as written.
+    Case(Option<Letters>),
+    /// `\u` and `\l`: the next letter alone.
+    Next(Letters),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Letters {
+    Upper,
+    Lower,
+}
+
+impl Letters {
+    fn of(self, s: &str) -> String {
+        match self {
+            Letters::Upper => s.to_uppercase(),
+            Letters::Lower => s.to_lowercase(),
         }
     }
-    out + rest
+}
+
+/// `rep` read as Aegisub's replacement (boost's Perl format): `$1`, `${1}`, `$name` and `${name}`
+/// are groups (`named` gives the number of a name the pattern has), `$&` the whole match; `$1a` is
+/// group 1, then "a"; `\1` to `\9` are groups too, unless they open a colour or alpha tag (`\1c`,
+/// `\3a`, which Aegisub would read as a group and a letter); `\U`, `\L` and `\E` set the case of
+/// what follows, and `\u` and `\l` before a group that of its first letter (elsewhere `\u` is the
+/// underline tag); `\\` is one backslash and `\$` a dollar. Any other backslash stays, so `\N` is
+/// still a line break (Aegisub drops it and leaves "N"), and so does a dollar before anything else:
+/// "$USD" is "$USD".
+fn perl_groups(rep: &str, named: &dyn Fn(&str) -> Option<usize>) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let text = |out: &mut Vec<Piece>, s: &str| match out.last_mut() {
+        Some(Piece::Text(t)) => t.push_str(s),
+        _ if s.is_empty() => {}
+        _ => out.push(Piece::Text(s.into())),
+    };
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let tag = |s: &str| s[1..].starts_with(['c', 'a']);
+    let group_escape = |s: &str| s.starts_with(|c: char| ('1'..='9').contains(&c)) && !tag(s);
+    // a number too long to be one names a group no pattern has
+    let number = |s: &str| Piece::Group(s.parse().unwrap_or(usize::MAX));
+    let mut rest = rep;
+    while let Some(i) = rest.find(['$', '\\']) {
+        text(&mut out, &rest[..i]);
+        let after = &rest[i + 1..];
+        let (piece, used) = if rest.as_bytes()[i] == b'\\' {
+            let next = after.get(1..).unwrap_or("");
+            let before_group =
+                next.starts_with('$') || next.strip_prefix('\\').is_some_and(group_escape);
+            match after.bytes().next() {
+                Some(b'1'..=b'9') if group_escape(after) => (Some(number(&after[..1])), 1),
+                Some(b'U') => (Some(Piece::Case(Some(Letters::Upper))), 1),
+                Some(b'L') => (Some(Piece::Case(Some(Letters::Lower))), 1),
+                Some(b'E') => (Some(Piece::Case(None)), 1),
+                Some(b'u') if before_group => (Some(Piece::Next(Letters::Upper)), 1),
+                Some(b'l') if before_group => (Some(Piece::Next(Letters::Lower)), 1),
+                Some(b'\\' | b'$') => (Some(Piece::Text(after[..1].into())), 1),
+                _ => (None, 0),
+            }
+        } else {
+            let word = (after.bytes())
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            let n = digits(after);
+            let braced = after.strip_prefix('{').and_then(|r| r.split_once('}'));
+            match after.bytes().next() {
+                Some(b'$') => (Some(Piece::Text("$".into())), 1),
+                Some(b'&') => (Some(Piece::Group(0)), 1),
+                Some(b'0'..=b'9') => (Some(number(&after[..n])), n),
+                Some(b'{') => match braced.map(|(name, _)| name) {
+                    Some(name) if !name.is_empty() && digits(name) == name.len() => {
+                        (Some(number(name)), name.len() + 2)
+                    }
+                    Some(name) => (named(name).map(Piece::Group), name.len() + 2),
+                    None => (None, 0),
+                },
+                _ => (named(&after[..word]).map(Piece::Group), word),
+            }
+        };
+        rest = match piece {
+            Some(p) => {
+                match p {
+                    Piece::Text(t) => text(&mut out, &t),
+                    p => out.push(p),
+                }
+                &after[used..]
+            }
+            None => {
+                text(&mut out, &rest[i..=i]);
+                after
+            }
+        };
+    }
+    text(&mut out, rest);
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -653,28 +787,52 @@ pub fn follow_case(matched: &str, rep: String) -> String {
 }
 
 impl Replace {
-    /// The replacement as written for the regex crate.
-    fn rep(&self) -> String {
+    /// The replacement's parts: one text unless the matcher is a user's regex.
+    fn rep(&self) -> Vec<Piece> {
         if self.matcher.is_regex {
-            let re = &self.matcher.regex;
             perl_groups(&self.replacement, &|name| {
-                re.capture_names().flatten().any(|n| n == name)
+                self.matcher.regex.group_named(name)
             })
         } else {
-            self.replacement.clone()
+            vec![Piece::Text(self.replacement.clone())]
         }
     }
 
-    /// What replaces the match `matched`, with groups `c` when the matcher is a user's regex.
-    fn expand(&self, rep: &str, matched: &str, c: Option<&Captures>) -> String {
+    /// What replaces the match `m` of `hay`, with its groups.
+    fn expand(&self, rep: &[Piece], hay: &str, m: Range<usize>, groups: &Groups) -> String {
         let mut out = String::new();
-        match c {
-            Some(c) => c.expand(rep, &mut out),
-            None => out.push_str(rep),
+        let (mut all, mut next) = (None::<Letters>, None::<Letters>);
+        for piece in rep {
+            let s = match piece {
+                Piece::Text(t) => t.as_str(),
+                Piece::Group(n) => {
+                    (groups.get(*n).copied().flatten()).map_or("", |(a, b)| &hay[a..b])
+                }
+                Piece::Case(c) => {
+                    (all, next) = (*c, None);
+                    continue;
+                }
+                Piece::Next(c) => {
+                    next = Some(*c);
+                    continue;
+                }
+            };
+            let (first, s) = match (next, s.chars().next()) {
+                (Some(l), Some(c)) => {
+                    next = None;
+                    (l.of(&s[..c.len_utf8()]), &s[c.len_utf8()..])
+                }
+                _ => (String::new(), s),
+            };
+            out.push_str(&first);
+            match all {
+                Some(l) => out.push_str(&l.of(s)),
+                None => out.push_str(s),
+            }
         }
         match self.case {
             CaseRule::Written => out,
-            CaseRule::Follow => follow_case(matched, out),
+            CaseRule::Follow => follow_case(&hay[m], out),
             CaseRule::Lower => out.to_lowercase(),
             CaseRule::Upper => out.to_uppercase(),
         }
@@ -682,20 +840,13 @@ impl Replace {
 
     /// `text` with the matches from byte `from` on replaced (the first one alone when `first`),
     /// and how many; "" when none. Tags a skip-tags match spans stay, after its replacement.
-    fn apply(&self, rep: &str, text: &str, from: usize, first: bool) -> (String, usize) {
+    fn apply(&self, rep: &[Piece], text: &str, from: usize, first: bool) -> (String, usize) {
         let m = &self.matcher;
-        let keep_tags = m.field == Field::Text && m.strip_tags && !m.only_tags;
         let (mut out, mut last, mut n) = (String::new(), 0, 0);
-        m.each_match(text, from, m.is_regex, |at, matched, c| {
+        m.each_match(text, from, m.is_regex, |at, hay, found, groups| {
             out.push_str(&text[last..at.start]);
-            out.push_str(&self.expand(rep, matched, c));
-            if keep_tags {
-                for b in tags::block_spans(&text[at.clone()]) {
-                    out.push('{');
-                    out.push_str(&text[at.start + b.start..at.start + b.end]);
-                    out.push('}');
-                }
-            }
+            out.push_str(&self.expand(rep, hay, found, groups));
+            self.push_tags_kept(&mut out, &text[at.clone()]);
             (last, n) = (at.end, n + 1);
             !first
         });
@@ -705,15 +856,40 @@ impl Replace {
         (out, n)
     }
 
-    /// Replace next: the match at `at` of `text`, a value of the field, if one is still exactly
-    /// there; the new text and where its replacement ends.
-    pub fn replace_one(&self, text: &str, at: Range<usize>) -> Option<(String, usize)> {
-        if self.matcher.find_at(text, at.start)? != at {
-            return None;
+    /// The tags within a skip-tags match, which stay.
+    fn push_tags_kept(&self, out: &mut String, matched: &str) {
+        let m = &self.matcher;
+        if m.field == Field::Text && m.strip_tags && !m.only_tags {
+            for b in tags::block_spans(matched) {
+                out.push('{');
+                out.push_str(&matched[b]);
+                out.push('}');
+            }
         }
-        let (new, _) = self.apply(&self.rep(), text, at.start, true);
-        let end = new.len() - (text.len() - at.end);
-        Some((new, end))
+    }
+
+    /// What takes the place of the match at `at` of `text`, a value of the field, if one is still
+    /// exactly there.
+    pub fn replacement_at(&self, text: &str, at: Range<usize>) -> Option<String> {
+        let mut out = None;
+        self.matcher
+            .each_match(text, at.start, self.matcher.is_regex, |m, hay, found, g| {
+                if m == at {
+                    let mut new = self.expand(&self.rep(), hay, found, g);
+                    self.push_tags_kept(&mut new, &text[m]);
+                    out = Some(new);
+                }
+                false
+            });
+        out
+    }
+
+    /// Replace next: the match at `at` as [`replacement_at`](Self::replacement_at) has it; the new
+    /// text and where its replacement ends.
+    pub fn replace_one(&self, text: &str, at: Range<usize>) -> Option<(String, usize)> {
+        let new = self.replacement_at(text, at.clone())?;
+        let end = at.start + new.len();
+        Some(([&text[..at.start], &new, &text[at.end..]].concat(), end))
     }
 }
 
@@ -864,8 +1040,6 @@ pub fn overlapping_with(doc: &Document, row: usize) -> Vec<usize> {
 // Line structure edits
 // ---------------------------------------------------------------------------
 
-/// Duplicate rows: the copies of each block of adjacent rows go after the block, in order
-/// (Aegisub, Kainote). Returns the new row indices.
 /// Kainote's new end times of a conversion: each dialogue lasts `ms_per_char` per character of
 /// its text without tags, at least a second, and the one before it ends by its start.
 pub fn new_end_times(doc: &mut Document, ms_per_char: i64) {
@@ -887,6 +1061,8 @@ pub fn new_end_times(doc: &mut Document, ms_per_char: i64) {
     }
 }
 
+/// Duplicate rows: the copies of each block of adjacent rows go after the block, in order
+/// (Aegisub, Kainote). Returns the new row indices.
 pub fn duplicate(doc: &mut Document, rows: &[usize]) -> Vec<usize> {
     let mut rows = rows.to_vec();
     rows.sort_unstable();
@@ -911,20 +1087,28 @@ pub fn delete_rows(doc: &mut Document, rows: &[usize]) -> usize {
 
 /// Remove styles no line uses (Kainote "Delete unused ASS styles"). Styles
 /// named by a `\r` reset or the TL-mode style stay. Returns the removed names.
+///
+/// Names are compared without their case, as Aegisub looks a style up, and without the `*` some
+/// programs write before them, which the renderers skip: a line of `*Default` is drawn in `Default`.
 pub fn remove_unused_styles(doc: &mut Document) -> Vec<String> {
+    let key = |name: &str| name.trim_start_matches('*').to_lowercase();
+    let mut names: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     for e in doc.events().iter().map(|e| &e.event) {
-        used.insert(e.style.clone());
-        for t in Line::parse(&e.text).tags() {
-            if t.name == "r" && !t.args.is_empty() {
-                used.insert(t.args[0].clone());
-            }
+        names.insert(&e.style);
+        if e.text.contains("\\r") {
+            used.extend(
+                (Line::parse(&e.text).tags())
+                    .filter(|t| t.name == "r" && !t.args.is_empty())
+                    .map(|t| key(&t.args[0])),
+            );
         }
     }
-    used.insert(doc.info("TLMode Style").unwrap_or("TLmode").to_string());
+    used.extend(names.into_iter().map(key));
+    used.insert(key(doc.info("TLMode Style").unwrap_or("TLmode")));
     let gone: Vec<String> = doc
         .styles()
-        .filter(|s| !used.contains(&s.name))
+        .filter(|s| !used.contains(&key(&s.name)))
         .map(|s| s.name.clone())
         .collect();
     for name in &gone {
@@ -1480,11 +1664,11 @@ pub fn resample(doc: &mut Document, r: &Resample) {
         }
     }
 
-    for i in 0..doc.event_count() {
-        let ev = doc.event(i).unwrap();
+    let all: Vec<usize> = (0..doc.event_count()).collect();
+    doc.map_events(&all, |_, _, ev| {
         // karaoke templates are code, not lines
         if ev.is_comment() && (ev.effect.starts_with("template") || ev.effect.starts_with("code")) {
-            continue;
+            return None;
         }
         let mut line = Line::parse(&ev.text);
         let scale_tag = |t: &mut Tag| {
@@ -1588,8 +1772,6 @@ pub fn resample(doc: &mut Document, r: &Resample) {
                 _ => {}
             }
         }
-        let new_text = changed.then(|| line.to_text());
-        let ev = doc.event(i).unwrap();
         let old = [ev.margin_l, ev.margin_r, ev.margin_v, ev.margin_b];
         let mut margins = old;
         for (k, m) in margins.iter_mut().enumerate() {
@@ -1598,14 +1780,17 @@ pub fn resample(doc: &mut Document, r: &Resample) {
             }
         }
         // a line that stays the same is not copied: the undo history keeps sharing it
-        if new_text.is_some() || margins != old {
-            let ev = doc.event_mut(i).unwrap();
-            if let Some(t) = new_text {
-                ev.text = t;
-            }
-            [ev.margin_l, ev.margin_r, ev.margin_v, ev.margin_b] = margins;
+        if !changed && margins == old {
+            return None;
         }
-    }
+        let mut new = if changed {
+            ev.with_text(line.to_text())
+        } else {
+            ev.clone()
+        };
+        [new.margin_l, new.margin_r, new.margin_v, new.margin_b] = margins;
+        Some(new)
+    });
     doc.set_info("PlayResX", &dx.to_string());
     doc.set_info("PlayResY", &dy.to_string());
     if let Some((_, to)) = &r.matrix {
@@ -1643,68 +1828,70 @@ impl MoveTargets {
 
 /// Translate \pos, \move, \org, \clip and drawings in the given rows.
 pub fn translate_positions(doc: &mut Document, rows: &Rows, dx: f64, dy: f64, what: MoveTargets) {
-    for i in rows.resolve(doc) {
-        let mut line = Line::parse(&doc.event(i).unwrap().text);
-        let s = |v: f64| crate::model::fmt_f64((v * 1000.0).round() / 1000.0);
-        // a clip a `\t` animates moves with the line too
-        line.for_each_tag_deep_mut(|t| {
-            let n = |k: usize| t.arg_f64(k).unwrap_or(0.0);
-            match t.name.as_str() {
-                "pos" if what.pos && t.args.len() >= 2 => {
-                    let a = vec![s(n(0) + dx), s(n(1) + dy)];
-                    t.set_args(a)
-                }
-                "org" if what.org && t.args.len() >= 2 => {
-                    let a = vec![s(n(0) + dx), s(n(1) + dy)];
-                    t.set_args(a)
-                }
-                "move" if (what.move_start || what.move_end) && t.args.len() >= 4 => {
-                    let (sx, sy) = if what.move_start {
-                        (dx, dy)
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    let (ex, ey) = if what.move_end { (dx, dy) } else { (0.0, 0.0) };
-                    let mut a = vec![s(n(0) + sx), s(n(1) + sy), s(n(2) + ex), s(n(3) + ey)];
-                    a.extend(t.args[4..].iter().cloned());
-                    t.set_args(a)
-                }
-                _ if !what.clip => {}
-                "clip" | "iclip" if t.args.len() == 4 => {
-                    let a = vec![s(n(0) + dx), s(n(1) + dy), s(n(2) + dx), s(n(3) + dy)];
-                    t.set_args(a)
-                }
-                "clip" | "iclip" => {
-                    let f = tags::drawing_divisor(if t.args.len() == 2 {
-                        t.arg_f64(0).unwrap_or(1.0)
-                    } else {
-                        1.0
-                    });
-                    let mut cmds =
-                        tags::parse_drawing(t.args.last().map(String::as_str).unwrap_or(""));
-                    tags::transform_drawing(&mut cmds, |x, y| (x + dx * f, y + dy * f));
-                    let mut a = t.args.clone();
-                    if let Some(l) = a.last_mut() {
-                        *l = tags::write_drawing(&cmds);
-                    }
-                    t.set_args(a)
-                }
-                _ => {}
+    let rows = rows.resolve(doc);
+    doc.map_texts(&rows, |_, _, ev| {
+        let mut line = Line::parse(&ev.text);
+        translate_line(&mut line, dx, dy, what);
+        Some(line.to_text())
+    });
+}
+
+/// [`translate_positions`] of one line.
+pub fn translate_line(line: &mut Line, dx: f64, dy: f64, what: MoveTargets) {
+    let s = |v: f64| crate::model::fmt_f64((v * 1000.0).round() / 1000.0);
+    // a clip a `\t` animates moves with the line too
+    line.for_each_tag_deep_mut(|t| {
+        let n = |k: usize| t.arg_f64(k).unwrap_or(0.0);
+        match t.name.as_str() {
+            "pos" if what.pos && t.args.len() >= 2 => {
+                let a = vec![s(n(0) + dx), s(n(1) + dy)];
+                t.set_args(a)
             }
-        });
-        if what.drawing {
-            for b in &mut line.blocks {
-                if let Block::Drawing { scale, commands } = b {
-                    let f = tags::drawing_divisor(f64::from(*scale));
-                    let mut cmds = tags::parse_drawing(commands);
-                    tags::transform_drawing(&mut cmds, |x, y| (x + dx * f, y + dy * f));
-                    *commands = tags::write_drawing(&cmds);
-                }
+            "org" if what.org && t.args.len() >= 2 => {
+                let a = vec![s(n(0) + dx), s(n(1) + dy)];
+                t.set_args(a)
             }
+            "move" if (what.move_start || what.move_end) && t.args.len() >= 4 => {
+                let (sx, sy) = if what.move_start {
+                    (dx, dy)
+                } else {
+                    (0.0, 0.0)
+                };
+                let (ex, ey) = if what.move_end { (dx, dy) } else { (0.0, 0.0) };
+                let mut a = vec![s(n(0) + sx), s(n(1) + sy), s(n(2) + ex), s(n(3) + ey)];
+                a.extend(t.args[4..].iter().cloned());
+                t.set_args(a)
+            }
+            _ if !what.clip => {}
+            "clip" | "iclip" if t.args.len() == 4 => {
+                let a = vec![s(n(0) + dx), s(n(1) + dy), s(n(2) + dx), s(n(3) + dy)];
+                t.set_args(a)
+            }
+            "clip" | "iclip" => {
+                let f = tags::drawing_divisor(if t.args.len() == 2 {
+                    t.arg_f64(0).unwrap_or(1.0)
+                } else {
+                    1.0
+                });
+                let mut cmds = tags::parse_drawing(t.args.last().map(String::as_str).unwrap_or(""));
+                tags::transform_drawing(&mut cmds, |x, y| (x + dx * f, y + dy * f));
+                let mut a = t.args.clone();
+                if let Some(l) = a.last_mut() {
+                    *l = tags::write_drawing(&cmds);
+                }
+                t.set_args(a)
+            }
+            _ => {}
         }
-        let t = line.to_text();
-        if t != doc.event(i).unwrap().text {
-            doc.event_mut(i).unwrap().text = t;
+    });
+    if what.drawing {
+        for b in &mut line.blocks {
+            if let Block::Drawing { scale, commands } = b {
+                let f = tags::drawing_divisor(f64::from(*scale));
+                let mut cmds = tags::parse_drawing(commands);
+                tags::transform_drawing(&mut cmds, |x, y| (x + dx * f, y + dy * f));
+                *commands = tags::write_drawing(&cmds);
+            }
         }
     }
 }
@@ -2124,17 +2311,30 @@ mod tests {
                 case: CaseRule::Written,
             };
             let re = Regex::new(find).unwrap();
-            assert_eq!(r.apply("-", text, 0, false).0, re.replace_all(text, "-"));
-            assert_eq!(r.apply("-", text, 0, false).1, re.find_iter(text).count());
+            let (new, n) = r.apply(&r.rep(), text, 0, false);
+            assert_eq!(new, re.replace_all(text, "-"));
+            assert_eq!(n, re.find_iter(text).count());
         }
-        let named = |n: &str| n == "name";
+        let named = |n: &str| (n == "name").then_some(7);
+        let spelled = |rep: &str| -> String {
+            (perl_groups(rep, &named).iter())
+                .map(|p| match p {
+                    Piece::Text(t) => t.clone(),
+                    p => format!("<{p:?}>").replace("Group", ""),
+                })
+                .collect()
+        };
         assert_eq!(
-            perl_groups("$1a $2 ${3}b $$1x $name $ $USD $_", &named),
-            "${1}a $2 ${3}b $$1x $name $ $$USD $$_"
+            spelled("$1a $2 ${3}b $$1x $name ${name} $ $USD $_ ${no} ${1 $&$"),
+            "<(1)>a <(2)> <(3)>b $1x <(7)> <(7)> $ $USD $_ ${no} ${1 <(0)>$"
         );
         assert_eq!(
-            perl_groups(r"{\1c&H0&\3a&HFF&}\1x \2 \\N \N \\ \0 \$5 \", &named),
-            r"{\1c&H0&\3a&HFF&}${1}x ${2} \N \N \ \0 $$5 \"
+            spelled(r"{\1c&H0&\3a&HFF&}\1x \2 \\N \N \\ \0 \$5 \"),
+            r"{\1c&H0&\3a&HFF&}<(1)>x <(2)> \N \N \ \0 $5 \"
+        );
+        assert_eq!(
+            spelled(r"{\u1}\u$1\l\2\u\1c\u"),
+            r"{\u1}<Next(Upper)><(1)><Next(Lower)><(2)>\u\1c\u"
         );
         let r = Replace {
             matcher: TextMatcher::new(r"(\w+) (\w+)", true, true, Field::Text).unwrap(),
@@ -2151,6 +2351,44 @@ mod tests {
             case: CaseRule::Written,
         };
         assert_eq!(r.apply(&r.rep(), "5 zł", 0, false).0, "5 $USD");
+    }
+
+    #[test]
+    fn patterns_only_boost_takes() {
+        let rep = |find: &str, with: &str, text: &str| {
+            let r = Replace {
+                matcher: TextMatcher::new(find, true, true, Field::Text).unwrap(),
+                replacement: with.into(),
+                first_only: false,
+                case: CaseRule::Written,
+            };
+            let (out, n) = r.apply(&r.rep(), text, 0, false);
+            if n == 0 { text.to_string() } else { out }
+        };
+        // what looks around, and a group again
+        assert_eq!(rep(r"(?<=\.) +", " ", "a.  b  c.   d"), "a. b  c. d");
+        assert_eq!(rep(r"\bto\b(?! ja)", "TO", "to ja, to ty"), "to ja, TO ty");
+        assert_eq!(rep(r"(\w)\1", "<$1>", "żółłw aabb"), "żó<ł>w <a><b>");
+        assert_eq!(rep(r"(?<x>\w)\k<x>", "${x}", "aabc"), "abc");
+        // a brace that counts nothing is a brace, as a tag is written
+        assert_eq!(rep(r"{\\an(\d)}", r"{\an$1\b1}", r"{\an8}x"), r"{\an8\b1}x");
+        assert_eq!(rep(r"^{\\an8}", "", r"{\an8}x"), "x");
+        // empty matches as with the other engine
+        assert_eq!(rep(r"(?=[bd])", "-", "abcd"), "a-bc-d");
+        // the case of a group
+        assert_eq!(rep(r"(\w+) (\w+)", r"\u$1 \U$2\E!", "ala ma"), "Ala MA!");
+        assert_eq!(rep(r"(\w+)", r"\L$1", "ŻÓŁW"), "żółw");
+        assert_eq!(rep(r"(\w+) (\w+)", r"\U\l$&", "ala ma"), "aLA MA");
+        // ignoring case, and what neither engine takes
+        let m = TextMatcher::new(r"(?<=Ż)Ó", true, false, Field::Text).unwrap();
+        assert_eq!(m.find_at("żółw", 0), Some(2..4));
+        assert!(TextMatcher::new(r"(?<=a", true, true, Field::Text).is_err());
+        assert!(TextMatcher::new("[a", true, true, Field::Text).is_err());
+        // backtracking without end is given up on, not waited for
+        let m = TextMatcher::new(r"^(a+)+(?!a)$b", true, true, Field::Text).unwrap();
+        let begun = std::time::Instant::now();
+        assert_eq!(m.find_at(&"a".repeat(5000), 0), None);
+        assert!(begun.elapsed().as_secs() < 10);
     }
 
     #[test]
@@ -2472,6 +2710,77 @@ mod tests {
     }
 
     #[test]
+    fn a_brace_nothing_closes_is_searched_as_text() {
+        let mut m = TextMatcher::new("b", false, true, Field::Text).unwrap();
+        m.strip_tags = true;
+        let mut at = Vec::new();
+        m.matches(r"b{\b1}a{b \b", |r| {
+            at.push(r);
+            true
+        });
+        assert_eq!(at, [0..1, 8..9, 11..12]);
+        assert!(m.is_match(&Event::dialogue(Time(0), Time(0), "Default", "a{b")));
+    }
+
+    /// A long script goes over several threads: every line comes out as it does alone.
+    #[test]
+    fn many_lines_change_as_each_does_alone() {
+        const HEAD: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 480\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        let line = |i: usize| {
+            let (sec, m) = (i % 50, i % 7);
+            let text = match i % 5 {
+                0 => format!(r"{{\pos({i},{m})\fs{m}\c&H0000FF&}}line {i}"),
+                1 => format!(r"{{\move(0,{m},{i},10,0,500)\t(0,300,\bord{m})}}moved"),
+                2 => format!(r"{{\p1\clip(m 0 0 l {i} 0 0 {m})}}m 0 0 l {i} 0 {i} {m}"),
+                3 => format!(r"{{\k20}}ka{{\k{m}}}ra"),
+                _ => format!("no tags {i}"),
+            };
+            format!("Dialogue: 0,0:00:{sec:02}.00,0:01:{sec:02}.50,Default,,{m},0,0,,{text}\n")
+        };
+        let script = |r: std::ops::Range<usize>| {
+            let lines: String = r.map(line).collect();
+            Document::parse(&format!("{HEAD}{lines}"))
+        };
+        type Op = fn(&mut Document);
+        let ops: [Op; 3] = [
+            |d| {
+                resample(
+                    d,
+                    &Resample {
+                        from: (640, 480),
+                        to: (1280, 720),
+                        matrix: Some(("TV.601".into(), "TV.709".into())),
+                        ..Default::default()
+                    },
+                )
+            },
+            |d| translate_positions(d, &Rows::All, 3.0, -4.0, MoveTargets::DEFAULT),
+            |d| {
+                let rate = |s| Framerate::parse(s).unwrap();
+                change_fps(d, &rate("23.976"), &rate("25"));
+            },
+        ];
+        let n = 3000;
+        for op in ops {
+            let mut whole = script(0..n);
+            let before = whole.clone();
+            op(&mut whole);
+            let mut same = 0;
+            for i in 0..n {
+                let mut alone = script(i..i + 1);
+                op(&mut alone);
+                assert_eq!(whole.event(i), alone.event(0), "line {i}");
+                assert_eq!(whole.event_id(i), before.event_id(i));
+                same += usize::from(std::sync::Arc::ptr_eq(
+                    &whole.events()[i],
+                    &before.events()[i],
+                ));
+            }
+            assert!(same < n);
+        }
+    }
+
+    #[test]
     fn resample_aspect_modes() {
         let line = r"{\pos(0,0)\fsp2\p1}m 0 0 l 10 10";
         let run = |ar_mode, matrix: Option<(&str, &str)>| {
@@ -2608,6 +2917,10 @@ mod tests {
             d.add_style(st);
         }
         assert_eq!(remove_unused_styles(&mut d), ["Unused"]);
+        // drawn in a style all the same: other case, the stars some programs write
+        d.event_mut(0).unwrap().style = "*default".into();
+        d.event_mut(0).unwrap().text = r"{\ralt}x".into();
+        assert!(remove_unused_styles(&mut d).is_empty());
         assert_eq!(d.style_count(), 2);
     }
 

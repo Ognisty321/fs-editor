@@ -268,3 +268,56 @@ fn edits_keep_the_files_frame_rate_encoding_and_format() {
         .arg(&srt));
     assert!(!ok && err.contains("cannot be used with"), "{err}");
 }
+
+/// What would spoil a script is refused, with the reason, and nothing is written.
+#[test]
+fn nonsense_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = corpus("aegisub/ass-format-tests.ass");
+    let out = dir.path().join("o.ass");
+    for (args, why) in [
+        (&["replace", "--find", "", "--replace", "x"][..], "--find"),
+        (&["resample", "--to", "0x720"], "above zero"),
+        (
+            &["resample", "--to", "1280x720", "--from", "0x0"],
+            "above zero",
+        ),
+    ] {
+        let (ok, _, err) = run(fsed().args(args).arg(&src).arg("-o").arg(&out));
+        assert!(!ok && err.contains(why), "{args:?}: {err}");
+        assert!(!out.exists(), "{args:?}");
+    }
+}
+
+/// `fsed lines x.ass | head`: a reader that stops early is no failure.
+#[test]
+fn closed_pipe_is_quiet() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("long.ass");
+    let mut text = String::from("[Script Info]\nScriptType: v4.00+\n\n[Events]\n");
+    text += "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+    for i in 0..20_000 {
+        text += &format!("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,line {i}\n");
+    }
+    std::fs::write(&src, text).unwrap();
+    let keep = ["filter", "--text", "line 1"];
+    for args in [&["lines"][..], &keep] {
+        let mut child = fsed()
+            .args(args)
+            .arg(&src)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // a few bytes read, then the pipe closed
+        let mut out = child.stdout.take().unwrap();
+        out.read_exact(&mut [0; 8]).unwrap();
+        drop(out);
+        let end = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&end.stderr);
+        assert!(end.status.success(), "{args:?}: {err}");
+        assert!(!err.contains("panicked"), "{args:?}: {err}");
+    }
+}

@@ -462,7 +462,6 @@ dependencies = [
  "icu_casemap",
  "libc",
  "mlua",
- "pcre2-sys",
  "tempfile",
  "thiserror 2.0.21",
  "ttf-parser",
@@ -507,6 +506,7 @@ version = "0.1.4"
 dependencies = [
  "fontdb",
  "memchr",
+ "pcre2-sys",
  "regex",
  "ttf-parser",
 ]

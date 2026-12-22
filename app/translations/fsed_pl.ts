@@ -990,6 +990,14 @@
         <translation>Znalezione dopasowania: %1, w plikach: %2</translation>
     </message>
     <message>
+        <source>Pick the folder to search in</source>
+        <translation>Wybierz folder do przeszukania</translation>
+    </message>
+    <message>
+        <source>There is no folder %1</source>
+        <translation>Folder %1 nie istnieje</translation>
+    </message>
+    <message>
         <source>Matches found: %1, in files: %2 (searched: %3)</source>
         <translation>Znalezione dopasowania: %1, w plikach: %2 (przeszukane: %3)</translation>
     </message>
@@ -1810,6 +1818,10 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Cofnij do ostatniego zapisu</translation>
     </message>
     <message>
+        <source>The lines as last saved are not in the history any more</source>
+        <translation>W historii nie ma już linii z ostatniego zapisu</translation>
+    </message>
+    <message>
         <source>Redo</source>
         <translation>Ponów</translation>
     </message>
@@ -2405,11 +2417,11 @@ Macierz kolorów: %12</translation>
     </message>
     <message>
         <source>Find errors in all tabs</source>
-        <translation>Znajdź błędy we wszystkich kartach</translation>
+        <translation>Znajdź błędy we wszystkich zakładkach</translation>
     </message>
     <message>
         <source>Replace in all tabs</source>
-        <translation>Zamień we wszystkich kartach</translation>
+        <translation>Zamień we wszystkich zakładkach</translation>
     </message>
     <message>
         <source>Check all</source>
@@ -4219,7 +4231,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>A tab picked makes active the line at the time of the last tab&apos;s line</source>
-        <translation>Wybrana karta uaktywnia linię z czasem linii poprzedniej karty</translation>
+        <translation>Wybrana zakładka uaktywnia linię z czasem linii poprzedniej zakładki</translation>
     </message>
     <message>
         <source>Sort the lines by start time when opening</source>
@@ -4227,7 +4239,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>The shift times values go along to the tab picked</source>
-        <translation>Wartości przesuwania czasów przechodzą do wybranej karty</translation>
+        <translation>Wartości przesuwania czasów przechodzą do wybranej zakładki</translation>
     </message>
     <message>
         <source>Shift+Enter adds \n</source>
@@ -4447,7 +4459,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Characters of a tab&apos;s title</source>
-        <translation>Znaki tytułu karty</translation>
+        <translation>Znaki tytułu zakładki</translation>
     </message>
     <message>
         <source>Video zoom starts at (%)</source>
@@ -4491,7 +4503,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Edit box font (applies to new tabs)</source>
-        <translation>Czcionka pola edycji (w nowych kartach)</translation>
+        <translation>Czcionka pola edycji (w nowych zakładkach)</translation>
     </message>
     <message>
         <source>Karaoke syllables font</source>
@@ -5159,6 +5171,22 @@ do czasu audio</translation>
     <message>
         <source>After end time</source>
         <translation>Po czasie końcowym</translation>
+    </message>
+    <message>
+        <source>The largest shift to a keyframe before the start time, in milliseconds</source>
+        <translation>Największe przesunięcie do klatki kluczowej przed czasem początku, w milisekundach</translation>
+    </message>
+    <message>
+        <source>The largest shift to a keyframe after the start time, in milliseconds</source>
+        <translation>Największe przesunięcie do klatki kluczowej po czasie początku, w milisekundach</translation>
+    </message>
+    <message>
+        <source>The largest shift to a keyframe before the end time, in milliseconds</source>
+        <translation>Największe przesunięcie do klatki kluczowej przed czasem końca, w milisekundach</translation>
+    </message>
+    <message>
+        <source>The largest shift to a keyframe after the end time, in milliseconds</source>
+        <translation>Największe przesunięcie do klatki kluczowej po czasie końca, w milisekundach</translation>
     </message>
     <message>
         <source>Shift times</source>
@@ -6081,6 +6109,82 @@ do czasu audio</translation>
         <translation>Wczytać pliki?</translation>
     </message>
     <message>
+        <source>Load linked scripts?</source>
+        <translation>Wczytać powiązane skrypty?</translation>
+    </message>
+    <message>
+        <source>The subtitle file comes with AviSynth or VapourSynth scripts. Such scripts can execute arbitrary code with your user permissions. Only load them if you trust the subtitles&apos; author. They are not required to view or edit the subtitle file.
+
+List of scripts:
+
+%1
+
+Do you want to load them now?</source>
+        <translation>Z plikiem napisów powiązane są skrypty AviSynth lub VapourSynth. Takie skrypty mogą wykonać dowolny kod z uprawnieniami twojego konta. Wczytaj je tylko wtedy, gdy ufasz autorowi napisów. Do przeglądania i edycji pliku napisów nie są potrzebne.
+
+Lista skryptów:
+
+%1
+
+Wczytać je teraz?</translation>
+    </message>
+    <message>
+        <source>%1: lines that could not be read in full: %2</source>
+        <translation>%1: linie, których nie udało się w całości odczytać: %2</translation>
+    </message>
+    <message>
+        <source>line %1: %2</source>
+        <translation>linia %1: %2</translation>
+    </message>
+    <message>
+        <source>a second section %1; it stays in the file, but only the first one is used</source>
+        <translation>druga sekcja %1; zostaje w pliku, ale używana jest tylko pierwsza</translation>
+    </message>
+    <message>
+        <source>neither a subtitle nor a style; it stays in the file, but is not shown</source>
+        <translation>to ani napis, ani styl; zostaje w pliku, ale nie jest pokazywana</translation>
+    </message>
+    <message>
+        <source>an unknown kind of line, &quot;%1&quot;; it stays in the file, but is not shown</source>
+        <translation>nieznany rodzaj linii „%1”; zostaje w pliku, ale nie jest pokazywana</translation>
+    </message>
+    <message>
+        <source>a style that ends too early; read as far as it goes</source>
+        <translation>styl urywa się za wcześnie; odczytano tyle, ile jest</translation>
+    </message>
+    <message>
+        <source>a subtitle line that ends too early; read as far as it goes</source>
+        <translation>linia napisów urywa się za wcześnie; odczytano tyle, ile jest</translation>
+    </message>
+    <message>
+        <source>and %1 more</source>
+        <translation>i jeszcze %1</translation>
+    </message>
+    <message>
+        <source>The session file names AviSynth or VapourSynth scripts. Such scripts can execute arbitrary code with your user permissions. Only load them if you trust the session&apos;s author.
+
+List of scripts:
+
+%1
+
+Do you want to load them now?</source>
+        <translation>Plik sesji wskazuje skrypty AviSynth lub VapourSynth. Takie skrypty mogą wykonać dowolny kod z uprawnieniami twojego konta. Wczytaj je tylko wtedy, gdy ufasz autorowi sesji.
+
+Lista skryptów:
+
+%1
+
+Wczytać je teraz?</translation>
+    </message>
+    <message>
+        <source>Trust the author &amp;&amp; load</source>
+        <translation>Ufam autorowi, wczytaj</translation>
+    </message>
+    <message>
+        <source>Do not load</source>
+        <translation>Nie wczytuj</translation>
+    </message>
+    <message>
         <source>Untagged video</source>
         <translation>Wideo bez macierzy kolorów</translation>
     </message>
@@ -6702,6 +6806,10 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     <message>
         <source>Move %1 to the recycle bin?</source>
         <translation>Przenieść %1 do kosza?</translation>
+    </message>
+    <message>
+        <source>Could not move %1 to the recycle bin</source>
+        <translation>Nie udało się przenieść %1 do kosza</translation>
     </message>
     <message>
         <source>Aspect ratio</source>

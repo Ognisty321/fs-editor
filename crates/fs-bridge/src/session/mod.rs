@@ -8,16 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use encoding_rs::Encoding;
-use fs_core::ass::SectionKind;
+use fs_core::ass::{ParseWarning, Problem, SectionKind};
 use fs_core::history::Editor;
 use fs_core::tlmode::{self, TlRow};
 use fs_core::vfr::Framerate;
 use fs_core::{Document, EventEntry, EventId, Time};
 use fs_formats::{Format, LoadOptions, SaveOptions, TextImport};
 
-use crate::ffi::{ColumnInfo, FileInfo};
+use crate::ffi::{ColumnInfo, FileInfo, LoadProblem, LoadProblems};
 
 mod attachments;
+#[cfg(test)]
+mod bench;
 mod convert;
 #[cfg(test)]
 mod fixtures;
@@ -47,6 +49,8 @@ pub struct Session {
     disk_format: Format,
     encoding: &'static Encoding,
     bom: bool,
+    /// The lines of the file read last that did not read as they should.
+    problems: Vec<ParseWarning>,
     /// The events as loaded / as last saved, for the grid's number-cell state.
     loaded: LineHashes,
     saved: LineHashes,
@@ -113,6 +117,7 @@ impl Default for Session {
             disk_format: Format::Ass,
             encoding: encoding_rs::UTF_8,
             bom: true,
+            problems: Vec::new(),
             loaded: LineHashes::default(),
             saved: LineHashes::default(),
             rows: Vec::new(),
@@ -384,11 +389,37 @@ impl Session {
         let l = &subs.loaded;
         let about = (l.format, l.encoding, l.bom);
         self.load_hashed(l.doc.clone(), about, None, subs.hashes.clone());
+        self.problems = l.warnings.clone();
     }
 
     fn load(&mut self, l: fs_formats::Loaded, path: Option<PathBuf>) {
         let hashes = LineHashes::of(&l.doc);
         self.load_hashed(l.doc, (l.format, l.encoding, l.bom), path, hashes);
+        self.problems = l.warnings;
+    }
+
+    /// How many lines of the file read last did not read as they should, and the first `max`
+    /// of them.
+    pub fn load_problems(&self, max: usize) -> LoadProblems {
+        let line = |w: &ParseWarning| {
+            let (kind, what) = match &w.problem {
+                Problem::SecondSection(header) => (0, header.as_str()),
+                Problem::NoKey { .. } => (1, ""),
+                Problem::UnknownKey { key, .. } => (2, key.as_str()),
+                Problem::Short { styles: true } => (3, ""),
+                Problem::Short { styles: false } => (4, ""),
+            };
+            LoadProblem {
+                line: w.line,
+                kind,
+                // a line of a file that is no script can be all one key
+                what: what.chars().take(80).collect(),
+            }
+        };
+        LoadProblems {
+            count: self.problems.len(),
+            first: self.problems.iter().take(max).map(line).collect(),
+        }
     }
 
     /// The document becomes the session's, with its format, encoding and BOM; `hashes` are its
@@ -608,15 +639,37 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> bool {
+        let r = self.redo_step();
+        self.refresh();
+        r
+    }
+
+    /// One step forward, as [`Session::undo_step`].
+    fn redo_step(&mut self) -> bool {
         if self.ed.redo_description() == Some(CONVERT)
             && let Some(next) = self.convert_redo.pop()
         {
             self.convert_undo.push((self.format, self.path.take()));
             (self.format, self.path) = next;
         }
-        let r = self.ed.redo().is_some();
+        self.ed.redo().is_some()
+    }
+
+    /// Back to the lines as last saved, undoing or, when they were undone since, redoing
+    /// (Kainote's Undo to last save); false when the history does not hold them any more.
+    pub fn undo_to_saved(&mut self) -> bool {
+        let Some(steps) = self.ed.steps_to_saved() else {
+            return false;
+        };
+        for _ in 0..steps.unsigned_abs() {
+            if steps < 0 {
+                self.undo_step();
+            } else {
+                self.redo_step();
+            }
+        }
         self.refresh();
-        r
+        true
     }
 
     /// The grid's selection, kept with each undo step (Aegisub's): undo brings back the one from
@@ -754,6 +807,7 @@ impl LineHashes {
     }
 }
 
+/// The originals of translation pairs take their translations' times.
 fn sync_originals(d: &mut Document, pairs: &[(usize, usize)]) {
     for &(t, o) in pairs {
         let (Some(tr), Some(or)) = (d.event(t), d.event(o)) else {
@@ -806,6 +860,22 @@ mod tests {
         assert_eq!((s.selected_rows(), s.selected_active()), (vec![1, 2], 2));
         s.redo();
         assert_eq!((s.selected_rows(), s.selected_active()), (vec![0], 0));
+    }
+
+    #[test]
+    fn a_file_tells_which_lines_did_not_read() {
+        let long = "x".repeat(300);
+        let mut s = session(&format!("{ASS}Dialogu: 0,typo\nnothing\n{long}: 1\n"));
+        let all = s.load_problems(9);
+        let found: Vec<_> = (all.first.iter().map(|p| (p.kind, p.what.as_str()))).collect();
+        assert_eq!(found, [(2, "Dialogu"), (1, ""), (2, &long[..80])]);
+        assert_eq!((all.count, s.load_problems(2).first.len()), (3, 2));
+        // the next file's own
+        s.load(
+            fs_formats::load_bytes(ASS.as_bytes(), Some("ass"), &LoadOptions::default()).unwrap(),
+            None,
+        );
+        assert_eq!(s.load_problems(9).count, 0);
     }
 
     #[test]

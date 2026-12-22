@@ -13,6 +13,21 @@ QColor assColor(const QString &s);
 // The characters Kainote's font filter of the style editor asks a font for, until the settings name others
 extern const QString kFontFilterChars;
 
+// A wheel's whole notches (or other units of its turn) out of its events: a touchpad and a fine
+// wheel turn it in parts of one, which add up here.
+struct WheelNotches {
+    int take(int delta, int unit = 120) {
+        if ((delta < 0) != (m_rest < 0)) m_rest = 0; // turned back: from anew
+        m_rest += delta;
+        const int n = m_rest / unit;
+        m_rest %= unit;
+        return n;
+    }
+
+private:
+    int m_rest = 0;
+};
+
 // Autosave folder; files are "<name>.<yyyy-MM-dd-HH-mm-ss>.AUTOSAVE.ass" (Aegisub naming).
 QString autosaveDir();
 
