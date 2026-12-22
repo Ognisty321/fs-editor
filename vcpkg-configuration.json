@@ -5,5 +5,6 @@
     "repository": "https://github.com/microsoft/vcpkg",
     "baseline": "ef452ad5f59c10e9b3873bc2dd9654c3dccad365"
   },
-  "overlay-ports": ["./tools/vcpkg-ports"]
+  "overlay-ports": ["./tools/vcpkg-ports"],
+  "overlay-triplets": ["./tools/vcpkg-triplets"]
 }

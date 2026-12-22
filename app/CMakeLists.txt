@@ -116,9 +116,12 @@ target_link_libraries(fsed PRIVATE fs_bridge Qt6::Core Qt6::Gui Qt6::GuiPrivate 
 # the version the About window shows and the update check compares
 target_compile_definitions(fsed PRIVATE FS_VERSION="${PROJECT_VERSION}")
 if(MSVC)
-    target_compile_options(fsed PRIVATE /utf-8 /W4 /permissive-)
-    # Qt's private headers draw "unreachable code" from its own qnumeric.h
-    set_source_files_properties(src/rhiquad.cpp PROPERTIES COMPILE_OPTIONS /wd4702)
+    # /MP: MSBuild compiles a project's files one after another without it
+    # /wd4702: Qt's private headers draw "unreachable code" from its own qnumeric.h
+    target_compile_options(fsed PRIVATE /utf-8 /W4 /permissive- /MP /wd4702)
+    # Read once for all the files, most of which include most of Qt Widgets. Not with GCC: the debug
+    # information it adds makes the Linux package 4 MB larger.
+    target_precompile_headers(fsed PRIVATE <QtConcurrent> <QtWidgets>)
     # LuaJIT's msvcbuild objects ask for the static CRT; the app uses /MD everywhere else.
     target_link_options(fsed PRIVATE /NODEFAULTLIB:LIBCMT)
     target_link_libraries(fsed PRIVATE dbghelp)

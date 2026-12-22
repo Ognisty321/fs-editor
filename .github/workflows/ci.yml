@@ -52,8 +52,8 @@ jobs:
       - run: cargo test --locked
 
   # Full GUI build: vcpkg media deps + Qt + Rust via Corrosion, packaged with CPack.
+  # Beside the core job, not after it: a release waits for both.
   gui:
-    needs: core
     strategy:
       fail-fast: false
       matrix:
@@ -67,29 +67,31 @@ jobs:
             triplet: x64-linux-dynamic
     runs-on: ${{ matrix.os }}
     env:
-      FS_DEPS_ROOT: ${{ github.workspace }}/../deps
+      PCRE2_SYS_STATIC: '1' # as in the .cargo/config.toml tools/deps writes
     steps:
       - uses: actions/checkout@v7
-      # The runner image is in the key: a new image can bring a new compiler, which changes every
-      # package's ABI, and an exact key hit would never save the rebuilt packages.
-      - name: Runner image
-        id: image
-        shell: bash
-        run: echo "version=${ImageOS:-local}-${ImageVersion:-0}" >> "$GITHUB_OUTPUT"
-      # vcpkg binary packages, so FFmpeg is only compiled when vcpkg.json, the overlay ports or the
-      # compiler change
-      - uses: actions/cache/restore@v6
-        id: vcpkg-cache
-        with:
-          # actions/cache rejects paths with '..', so the binary cache lives in runner.temp
-          path: ${{ runner.temp }}/vcpkg-bin
-          key: vcpkg-${{ matrix.triplet }}-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'tools/vcpkg-ports/**') }}
-          restore-keys: vcpkg-${{ matrix.triplet }}-
-      - name: Binary cache dir
+      # The built libraries are kept as they are. vcpkg's own binary cache goes by a hash of the whole
+      # runner, so every new runner image, about one a week, had FFmpeg and the rest compiled again.
+      # What they do depend on is in the key: their sources, the system and the compiler's series.
+      - name: Library paths and cache key
+        id: deps
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/vcpkg-bin"
-          echo "VCPKG_DEFAULT_BINARY_CACHE=$RUNNER_TEMP/vcpkg-bin" >> "$GITHUB_ENV"
+          compiler=gcc-12
+          root=$RUNNER_TEMP/deps
+          if [ "$RUNNER_OS" = Windows ]; then
+            vs=$("$(cygpath -u 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe')" -latest -property installationPath)
+            compiler=msvc-$(cut -d. -f1,2 "$(cygpath -u "$vs")/VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt")
+            root=$(cygpath -m "$root")
+          fi
+          echo "compiler=$compiler" | tee -a "$GITHUB_OUTPUT"
+          echo "FS_DEPS_ROOT=$root" >> "$GITHUB_ENV"
+          echo "FS_DEPS_DIR=$root/installed/${{ matrix.triplet }}" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v6
+        id: deps-cache
+        with:
+          path: ${{ runner.temp }}/deps/installed
+          key: deps-${{ matrix.triplet }}-${{ matrix.os }}-${{ steps.deps.outputs.compiler }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'tools/vcpkg-ports/**', 'tools/vcpkg-triplets/**') }}
       - name: System packages
         if: runner.os == 'Linux'
         run: |
@@ -115,47 +117,45 @@ jobs:
           }
       - uses: Swatinem/rust-cache@v2
         with:
+          # the media tests' folder, and those Corrosion gives cargo for the program
+          workspaces: |
+            . -> target
+            . -> app/build-windows/x64/Release/cargo
+            . -> app/build-unix/cargo
           # not from a tag: a cache saved there is visible to that tag alone
           save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: vcpkg
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          # pinned to the baseline: the scripts of a newer checkout change every package ABI hash, missing the cache
+          # pinned to the baseline, as the ports are
           baseline=$(sed -n 's/.*"baseline": *"\([0-9a-f]*\)".*/\1/p' vcpkg-configuration.json)
           git init -q "$RUNNER_TEMP/vcpkg"
           git -C "$RUNNER_TEMP/vcpkg" fetch -q --depth 1 https://github.com/microsoft/vcpkg "$baseline"
           git -C "$RUNNER_TEMP/vcpkg" checkout -q FETCH_HEAD
           "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics || "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat"
           echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
-      - name: Media dependencies (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./tools/deps.ps1 -Root "$env:FS_DEPS_ROOT"
-      - name: Media dependencies (Unix)
-        if: runner.os != 'Windows'
-        run: TRIPLET=${{ matrix.triplet }} tools/deps.sh
-      # Keep only the packages this build installed (an archive is named by the SHA-256 of the
-      # package's vcpkg_abi_info.txt), so stale ones from an older restore are not saved again.
-      # Nothing is deleted unless at least one archive matches.
-      - name: Prune binary cache
-        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+      # Up to three times: a source's server that does not answer for a moment fails the build, and
+      # the next try goes on from the libraries already built.
+      - name: Media dependencies
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          keep=$(for f in "$FS_DEPS_ROOT"/installed/*/share/*/vcpkg_abi_info.txt; do sha256sum "$f" | cut -c1-64; done)
-          all=$(find "$RUNNER_TEMP/vcpkg-bin" -name '*.zip')
-          if grep -qFf <(sed 's/$/.zip/' <<<"$keep") <<<"$all"; then
-            while read -r z; do
-              grep -qxF "$(basename "$z" .zip)" <<<"$keep" || rm -f "$z"
-            done <<<"$all"
-          fi
-          echo "kept $(find "$RUNNER_TEMP/vcpkg-bin" -name '*.zip' | wc -l) of $(wc -l <<<"$all") archives"
+          deps() {
+            if [ "$RUNNER_OS" = Windows ]; then
+              pwsh tools/deps.ps1 -Root "$FS_DEPS_ROOT"
+            else
+              TRIPLET=${{ matrix.triplet }} tools/deps.sh
+            fi
+          }
+          deps || { sleep 30; deps; } || { sleep 120; deps; }
       # saved right after the deps build, so a later failing step does not throw it away
       # not from a tag: a cache saved there is visible to that tag alone
       - uses: actions/cache/save@v6
-        if: steps.vcpkg-cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
+        if: steps.deps-cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/tags/')
         with:
-          path: ${{ runner.temp }}/vcpkg-bin
-          key: vcpkg-${{ matrix.triplet }}-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'tools/vcpkg-ports/**') }}
+          path: ${{ runner.temp }}/deps/installed
+          key: ${{ steps.deps-cache.outputs.cache-primary-key }}
       - name: Media tests
         shell: bash
         run: cargo test --locked -p fs-media -p fs-bridge
@@ -165,7 +165,7 @@ jobs:
         run: python -I tools/dictionaries.py "$RUNNER_TEMP/dictionaries"
       - name: Configure
         shell: bash
-        run: cd app && cmake --preset ${{ matrix.preset }} -DFS_DEPS_DIR="$FS_DEPS_ROOT/installed/${{ matrix.triplet }}" -DFS_DICTIONARIES_DIR="$RUNNER_TEMP/dictionaries"
+        run: cd app && cmake --preset ${{ matrix.preset }} -DFS_DEPS_DIR="$FS_DEPS_DIR" -DFS_DICTIONARIES_DIR="$RUNNER_TEMP/dictionaries"
       - name: Build
         shell: bash
         run: cmake --build app/build-${{ matrix.preset }} --config Release
@@ -233,7 +233,7 @@ jobs:
   # both ZIPs and SHA256SUMS.txt, notes from docs/releases/v<version>.md. Publishing stays manual.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [gui, release-check]
+    needs: [core, gui, release-check]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

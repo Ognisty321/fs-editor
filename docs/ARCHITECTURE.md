@@ -119,7 +119,7 @@ fs-editor/
 │  ├─ corpus/                 # real .ass/.srt/… files (under licences that allow redistribution)
 │  ├─ corpus-local/           # your own test files (git-ignored)
 │  └─ media/                  # generated test video and audio (tools/gen-test-media.sh)
-├─ tools/                     # deps.ps1/deps.sh (vcpkg media deps), smoke.sh, release-check.sh, gen-test-media.sh, appicon.py, dictionaries.py, vcpkg-ports/
+├─ tools/                     # deps.ps1/deps.sh (vcpkg media deps), smoke.sh, release-check.sh, gen-test-media.sh, appicon.py, dictionaries.py, vcpkg-ports/, vcpkg-triplets/
 ├─ vcpkg.json                 # ffmpeg, libass, bestsource (overlay port), xxhash
 ├─ vcpkg-configuration.json   # vcpkg registry baseline and overlay ports
 └─ .github/workflows/ci.yml  # tests (Windows, Linux), GUI build, smoke-tested ZIP packages, draft releases from v* tags
