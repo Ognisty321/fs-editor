@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-These are the defaults. **File → Hotkeys** changes them and lists the commands that have no key. A command can have several keys, and each works everywhere or only in one panel. `Shift`+click on a menu command or a button sets its key directly. **Import from Aegisub...** in the same window takes over the keys you have there.
+These are the defaults. **File → Hotkeys** changes them and lists the commands that have no key. A command can have several keys, and each works everywhere or only in one panel. `Shift`+click on a menu command or a button sets its key directly. **Import from Aegisub...** in the same window takes over the keys you have there (in versions after 0.1.6).
 
 `Num` means the numeric keypad.
 

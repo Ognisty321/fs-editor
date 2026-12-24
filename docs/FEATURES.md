@@ -62,7 +62,7 @@ The [user guide](GUIDE.md) explains how to use them, and [SHORTCUTS.md](SHORTCUT
 
 - English and Polish interface.
 - Dark and light themes, and your own colours.
-- A hotkey editor: any menu command, macro or visual tool takes any number of keys, each everywhere or only in the video, the audio, the grid, the edit box or an assistant. It imports Aegisub's `hotkey.json`.
+- A hotkey editor: any menu command, macro or visual tool takes any number of keys, each everywhere or only in the video, the audio, the grid, the edit box or an assistant. It imports Aegisub's `hotkey.json` (in versions after 0.1.6).
 - A toolbar you can rearrange and grid columns you can hide.
 - File associations on Windows.
 - A check for updates that is off until you turn it on.

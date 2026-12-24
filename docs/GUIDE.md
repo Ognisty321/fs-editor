@@ -39,7 +39,7 @@ The logic is Aegisub's, so timing, tags, visual tools, macros and the export fil
 |---|---|
 | Macros and modules | Copy `automation/autoload` and `automation/include` from Aegisub's user folder into the [user folder](#where-files-are-kept) here, or add Aegisub's folders to **Settings → Automation** (**Autoload path** and **Include path**, separated by `\|`). |
 | Style storages | Copy `catalog/*.sty` into `catalog` in the user folder. |
-| Hotkeys | **File → Hotkeys → Import from Aegisub...** reads Aegisub's `hotkey.json` and first shows what each key will do and what it did before. Your macros' keys come along if the macros are installed here. |
+| Hotkeys | **File → Hotkeys → Import from Aegisub...** reads Aegisub's `hotkey.json` and first shows what each key will do and what it did before. Your macros' keys come along if the macros are installed here. In versions after 0.1.6. |
 | Medusa timing keys | **Audio → Timing keys anywhere (Medusa mode)**. |
 | Project data in the script | Read and kept: the linked video, audio, timecodes and keyframes, the active line, and the extradata of macros. |
 
@@ -50,7 +50,7 @@ What Aegisub has and this program does not:
 - **VSFilter.** Subtitles are always drawn by libass; there is no choice of another renderer.
 - **Other video decoders.** Video is read by BestSource, or by AviSynth and VapourSynth for their scripts. There is no FFMS2.
 - **Other languages.** The interface is in English and Polish.
-- **Taking over options.** Aegisub's `config.json` is not read, so options have to be set again. Keys can be imported.
+- **Taking over options.** Aegisub's `config.json` is not read, so options have to be set again. Keys can be imported in versions after 0.1.6.
 - **Several windows.** Files open in tabs of one window, and two tabs can be shown side by side.
 - **A macOS build.**
 
