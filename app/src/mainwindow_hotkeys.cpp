@@ -3,6 +3,7 @@
 // shortcuts take them.
 #include "mainwindow_p.h"
 
+#include "aegisubhotkeys.h"
 #include "audiobox.h"
 #include "editbox.h"
 #include "grid.h"
@@ -17,6 +18,8 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDropEvent>
+#include <QFile>
+#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -24,6 +27,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPointer>
@@ -38,10 +42,16 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <functional>
 #include <iterator>
 #include <utility>
 #include <vector>
+
+#ifdef Q_OS_WIN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 // the command's own name: a menu text may say more (Undo's step); a macro's is kept apart
 QString commandName(const QAction *a) {
@@ -101,6 +111,27 @@ KeyContext contextOf(const QWidget *w) {
         if (qobject_cast<const EditBox *>(w)) return KeyContext::EditBox;
     }
     return KeyContext::Everywhere;
+}
+
+// The key without what Shift makes of it, 0 if that is not known: Qt has Shift+1 as "!", Aegisub as "1"
+int unshifted(const QKeyEvent *e) {
+    if (!(e->modifiers() & Qt::ShiftModifier)) return 0;
+#ifdef Q_OS_WIN
+    const UINT vk = e->nativeVirtualKey();
+    if (vk >= '0' && vk <= '9') return int(vk);
+    const UINT ch = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7fff;
+    return ch > ' ' && ch < 0x7f ? int(ch) : 0;
+#else
+    // the row of digits, by its place on the keyboard
+    const quint32 at = e->nativeScanCode();
+    return at >= 10 && at <= 19 ? '0' + int(at - 9) % 10 : 0;
+#endif
+}
+
+// do nothing without translation mode, which leaves their keys (Ctrl+D, Alt+Down) to the window
+bool isTranslationModes(const QAction *a) {
+    const QString id = a->objectName();
+    return id == "editNextDoubtful" || id == "editNextUntranslated" || id == "editSetDoubtful";
 }
 
 bool isFunctionKey(const QKeyEvent *e) { return e->key() >= Qt::Key_F1 && e->key() <= Qt::Key_F35; }
@@ -169,17 +200,16 @@ void MainWindow::showHotkey(QAction *a) const {
 QAction *MainWindow::hotkey(const QKeyEvent *e, KeyContext context) const {
     // composed text (a dead key, Alt+numpad) has no key: its empty sequence would match every unbound command
     if (e->key() == 0 || e->key() == Qt::Key_unknown) return nullptr;
-    // without translation mode these do nothing: their keys (Ctrl+D, Alt+Down) stay the window's
     const auto idle = [this](const QAction *a) {
-        const QString id = a->objectName();
-        return (id == "editNextDoubtful" || id == "editNextUntranslated" || id == "editSetDoubtful") &&
-               !(current() && current()->s().file_info().tl_mode);
+        return isTranslationModes(a) && !(current() && current()->s().file_info().tl_mode);
     };
     const auto pressed = Qt::Key(e->key()), key = pressed == Qt::Key_Enter ? Qt::Key_Return : pressed;
     QList<QKeySequence> tries; // most keys are one
     for (const auto mods : {e->modifiers(), e->modifiers() & ~Qt::KeypadModifier})
         for (const auto k : {pressed, key})
             if (const QKeySequence s(QKeyCombination(mods, k)); !tries.contains(s)) tries << s;
+    if (const int plain = unshifted(e); plain && plain != e->key())
+        tries << QKeySequence(QKeyCombination(e->modifiers() & ~Qt::KeypadModifier, Qt::Key(plain)));
     for (const auto &s : std::as_const(tries)) {
         // hidden: a macro of another file's script
         if (context == KeyContext::Everywhere) {
@@ -294,24 +324,186 @@ bool MainWindow::setHotkey(QPointer<QAction> a, const QList<KeyBinding> &keys) {
     for (const auto &[other, b] : taken)
         if (other && !confirm(tr("%1 is used by \"%2\". Take it over?").arg(bindingText(b), commandName(other)))) return false;
     if (!a) return false; // its script was read again under the question
-    const auto store = [this](QAction *x, const QList<KeyBinding> &now) {
-        setBindings(x, now);
-        QSettings st;
-        const QString at = "hotkeys/" + x->objectName();
-        QStringList l;
-        for (const auto &b : now) l << savedBinding(b, homeContext(x));
-        if (now == defaultBindings(x)) st.remove(at);
-        else if (l.isEmpty()) st.setValue(at, QString()); // an empty list reads back as unset
-        else st.setValue(at, l);
-    };
     for (const auto &[other, b] : taken) {
         if (!other) continue;
         auto left = bindings(other);
         left.removeAll(b);
-        store(other, left);
+        storeBindings(other, left);
     }
-    store(a, keys);
+    storeBindings(a, keys);
     return true;
+}
+
+void MainWindow::storeBindings(QAction *a, const QList<KeyBinding> &keys) {
+    setBindings(a, keys);
+    QSettings st;
+    const QString at = "hotkeys/" + a->objectName();
+    QStringList l;
+    for (const auto &b : keys) l << savedBinding(b, homeContext(a));
+    if (keys == defaultBindings(a)) st.remove(at);
+    else if (l.isEmpty()) st.setValue(at, QString()); // an empty list reads back as unset
+    else st.setValue(at, l);
+}
+
+// Each key of Aegisub's file comes to do here what it does there, and takes the place of what it did
+// here; the other keys stay. What would change is shown first. Its context "Always" is the audio's
+// keys in Medusa mode, which here are the audio's own.
+void MainWindow::importAegisubHotkeys(const QString &path, QWidget *parent) {
+    ensureAutoload(); // the macros take their keys too
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return void(QMessageBox::warning(parent, tr("Import from Aegisub"), tr("\"%1\" could not be read: %2").arg(path, f.errorString())));
+    struct Item {
+        KeyBinding binding;
+        int order;
+        QString command, key;
+    };
+    std::vector<Item> items;
+    bool known = false; // a context of Aegisub's: it is its file
+    for (const auto &h : aegisub::readHotkeys(f.readAll())) {
+        const bool always = h.context == "Always";
+        const auto *c = std::ranges::find_if(kContexts, [&](const ContextName &n) { return h.context == n.id; });
+        if (!always && c == std::end(kContexts)) continue;
+        known = true;
+        const auto context = always ? KeyContext::Audio : KeyContext(c - kContexts);
+        const QKeySequence key = aegisub::keySequence(h.key);
+        // The keys everywhere first, which decide what is left to do for a panel; "Always" before
+        // the audio's own, which go before it unless Medusa mode is on; a key of the keypad after
+        // the same one of the keyboard, whose command it runs without one of its own.
+        const bool keypad = !key.isEmpty() && (key[0].keyboardModifiers() & Qt::KeypadModifier);
+        items.push_back({{context, key}, (always ? 2 : context == KeyContext::Everywhere ? 0 : 4) + keypad, h.command, h.key});
+    }
+    if (!known)
+        return void(QMessageBox::warning(parent, tr("Import from Aegisub"),
+                                         tr("\"%1\" is not a hotkey file of Aegisub (hotkey.json).").arg(path)));
+    std::ranges::stable_sort(items, {}, &Item::order);
+
+    std::vector<std::pair<QAction *, QList<KeyBinding>>> plan;
+    QHash<QString, QAction *> macros; // by Aegisub's name
+    for (auto *a : std::as_const(m_actions)) {
+        if (a->menu()) continue;
+        plan.push_back({a, bindings(a)});
+        if (const QString name = a->property("aegisubCommand").toString(); !name.isEmpty()) macros.insert(name, a);
+    }
+    const auto old = plan;
+    using Plan = decltype(plan);
+    const auto owner = [](const Plan &in, const KeyBinding &b) -> QAction * {
+        for (const auto &[a, keys] : in)
+            if (keys.contains(b)) return a;
+        return nullptr;
+    };
+    // what the key runs there, as hotkey() finds it; a text field types the keys it has no command for
+    const auto runs = [&owner](const Plan &in, const KeyBinding &b) -> QAction * {
+        const auto mods = b.key[0].keyboardModifiers();
+        const auto k = b.key[0].key(), main = k == Qt::Key_Enter ? Qt::Key_Return : k;
+        const bool window = b.context == KeyContext::Video || b.context == KeyContext::Audio || b.context == KeyContext::Grid;
+        for (const auto context : {b.context, KeyContext::Everywhere})
+            if (context == b.context || window)
+                for (const auto m : {mods, mods & ~Qt::KeypadModifier})
+                    for (const auto key : {k, main})
+                        if (auto *a = owner(in, {context, QKeySequence(QKeyCombination(m, key))})) return a;
+        return nullptr;
+    };
+    const auto release = [&plan](const KeyBinding &b) {
+        for (auto &[a, keys] : plan) keys.removeAll(b);
+    };
+
+    struct Change {
+        KeyBinding binding;
+        QAction *now, *before;
+    };
+    std::vector<Change> changes;
+    const auto change = [&changes](const KeyBinding &b, QAction *now, QAction *before) {
+        for (auto &c : changes)
+            if (c.binding == b) return void(c.now = now);
+        changes.push_back({b, now, before});
+    };
+    QList<QStringList> missing;
+    for (const auto &item : items) {
+        const KeyBinding &b = item.binding;
+        const auto leave = [&](const QString &why) {
+            missing << QStringList{b.key.isEmpty() ? item.key : bindingText(b), item.command, why};
+        };
+        QList<QAction *> targets;
+        const bool macro = item.command.startsWith("automation/");
+        if (macro) {
+            if (auto *a = macros.value(item.command)) targets << a;
+        } else {
+            for (const QString &id : aegisub::commandsFor(kContexts[int(b.context)].id, item.command))
+                if (auto *a = action(id)) targets << a;
+        }
+        if (targets.isEmpty()) {
+            leave(macro ? tr("the script is not loaded") : tr("no such command here"));
+            continue;
+        }
+        if (b.key.isEmpty()) {
+            leave(tr("no such key here"));
+            continue;
+        }
+        if (!targets.contains(runs(plan, b))) {
+            release(b);
+            std::ranges::find(plan, targets[0], &Plan::value_type::first)->second << b;
+            change(b, targets[0], runs(old, b));
+        }
+        // A key of Aegisub's "Default" works in each panel the file gives no key of its own for it,
+        // so ours for that panel makes way.
+        if (b.context != KeyContext::Everywhere) continue;
+        for (int c = 1; c < int(std::size(kContexts)); ++c) {
+            const KeyBinding panel{KeyContext(c), b.key};
+            if (std::ranges::any_of(items, [&](const Item &i) { return i.binding == panel; })) continue;
+            if (auto *a = owner(plan, panel); a && !targets.contains(a) && !isTranslationModes(a)) {
+                release(panel);
+                change(panel, targets[0], a);
+            }
+        }
+    }
+    std::erase_if(changes, [](const Change &c) { return c.now == c.before; });
+
+    QDialog d(parent);
+    d.setWindowTitle(tr("Import from Aegisub"));
+    d.resize(680, 560);
+    auto *v = new QVBoxLayout(&d);
+    const auto table = [&](const QString &title, const QStringList &header) {
+        auto *label = new QLabel(title, &d);
+        label->setWordWrap(true);
+        v->addWidget(label);
+        auto *t = new QTreeWidget(&d);
+        t->setHeaderLabels(header);
+        t->setRootIsDecorated(false);
+        t->setUniformRowHeights(true);
+        v->addWidget(t);
+        label->setBuddy(t);
+        return t;
+    };
+    if (changes.empty()) {
+        v->addWidget(new QLabel(tr("The keys here already do what they do in that file."), &d));
+    } else {
+        auto *t = table(tr("These keys will do what they do in Aegisub. The other keys stay as they are."),
+                        {tr("Hotkey"), tr("Command"), tr("Instead of")});
+        for (const auto &c : changes)
+            new QTreeWidgetItem(t, {bindingText(c.binding), commandName(c.now), c.before ? commandName(c.before) : QString()});
+        for (int k : {0, 1}) t->resizeColumnToContents(k);
+        v->setStretchFactor(t, 3);
+    }
+    if (!missing.isEmpty()) {
+        auto *t = table(tr("These keys cannot be taken over:"), {tr("Hotkey"), tr("Command in Aegisub"), tr("Reason")});
+        for (const auto &m : std::as_const(missing)) new QTreeWidgetItem(t, m);
+        for (int k : {0, 1}) t->resizeColumnToContents(k);
+        v->setStretchFactor(t, 1);
+    }
+    if (changes.empty() && missing.isEmpty()) d.resize(d.sizeHint());
+    auto *bb = new QDialogButtonBox(&d);
+    if (!changes.empty()) bb->addButton(tr("Import"), QDialogButtonBox::AcceptRole);
+    bb->addButton(changes.empty() ? QDialogButtonBox::Close : QDialogButtonBox::Cancel);
+    connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    v->addWidget(bb);
+    // a script read again under the question makes its macros' actions anew
+    std::vector<QPointer<QAction>> alive;
+    for (const auto &[a, keys] : plan) alive.push_back(a);
+    if (d.exec() != QDialog::Accepted) return;
+    for (size_t k = 0; k < plan.size(); ++k)
+        if (alive[k] && bindings(alive[k]) != plan[k].second) storeBindings(alive[k], plan[k].second);
 }
 
 // Aegisub's and Kainote's hotkey list: every command, also those only reachable by a key (tabs);
@@ -396,6 +588,13 @@ void MainWindow::editHotkeys() {
         if (!confirm(tr("Restore all hotkeys to their defaults?"))) return;
         QSettings().remove("hotkeys");
         for (auto *a : std::as_const(m_actions)) setBindings(a, defaultBindings(a));
+        refresh();
+    });
+    connect(bb->addButton(tr("Import from Aegisub..."), QDialogButtonBox::ActionRole), &QPushButton::clicked, &d, [&d, refresh, this] {
+        const QString f = QFileDialog::getOpenFileName(&d, tr("Import from Aegisub"), aegisub::hotkeyFile(),
+                                                       tr("Aegisub's hotkeys (*.json);;All files (*)"));
+        if (f.isEmpty()) return;
+        importAegisubHotkeys(f, &d);
         refresh();
     });
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);

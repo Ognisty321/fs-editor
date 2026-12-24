@@ -615,7 +615,12 @@ void MainWindow::updateActions() {
     action("redo")->setText(redo.isEmpty() ? tr("Nothing to redo") : tr("Redo %1").arg(redo));
     action("redo")->setEnabled(!redo.isEmpty());
     action("undoToSave")->setEnabled(tab->modified() && !undo.isEmpty());
-    for (const char *id : {"undo", "redo"}) showHotkey(action(id));
+    for (const char *id : {"undo", "redo"}) { // the tooltip names the step too, the hotkey list does not
+        QAction *a = action(id);
+        const QString key = keysText(a);
+        const QString step = fs::plainText(a->text());
+        a->setToolTip(key.isEmpty() ? step : QString("%1 (%2)").arg(step, key));
+    }
     const char *views[] = {"viewAll", "viewVideoSubs", "viewAudioSubs", "viewOnlyVideo", "viewOnlySubs"};
     action(views[std::clamp(tab->viewMode() - 1, 0, 4)])->setChecked(true);
     action("editor")->setChecked(!tab->playerMode());

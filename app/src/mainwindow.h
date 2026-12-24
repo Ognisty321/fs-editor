@@ -86,6 +86,8 @@ public:
     void error(const QString &msg);
     void log(const QString &text); // the log window, shown when text is not blank
     void editStyle(const QString &name);
+    // Aegisub's hotkey.json: its keys are set here once the person has seen what they change
+    void importAegisubHotkeys(const QString &path, QWidget *parent);
     // Offers the scripts the tab's file lists ("Automation Scripts") that are not loaded yet.
     void loadLocalScripts(TabPanel *t);
     void pasteTranslation();
@@ -128,6 +130,7 @@ private:
     // a command's keys: those everywhere are the action's shortcuts, those of a panel in m_panelKeys
     QList<KeyBinding> bindings(const QAction *a) const;
     void setBindings(QAction *a, const QList<KeyBinding> &keys);
+    void storeBindings(QAction *a, const QList<KeyBinding> &keys); // set, and saved in the settings
     void loadBindings(QAction *a); // the saved ones, else the default
     QString keysText(const QAction *a) const; // "Ctrl+D, Audio: K"
     void showHotkey(QAction *a) const; // the command's keys in its tooltip

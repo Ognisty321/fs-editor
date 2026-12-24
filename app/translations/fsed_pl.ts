@@ -335,6 +335,26 @@
         <translation>Dodaj wstęp i zakończenie</translation>
     </message>
     <message>
+        <source>Karaoke mode on or off</source>
+        <translation>Włącz / wyłącz tryb karaoke</translation>
+    </message>
+    <message>
+        <source>Applying changes automatically on or off</source>
+        <translation>Włącz / wyłącz automatyczne zatwierdzanie zmian</translation>
+    </message>
+    <message>
+        <source>Going to the next line after a commit on or off</source>
+        <translation>Włącz / wyłącz przechodzenie do następnej linijki po zatwierdzeniu</translation>
+    </message>
+    <message>
+        <source>Scrolling to the active line on or off</source>
+        <translation>Włącz / wyłącz przewijanie do aktywnej linijki</translation>
+    </message>
+    <message>
+        <source>Spectrum on or off</source>
+        <translation>Włącz / wyłącz spektrum</translation>
+    </message>
+    <message>
         <source>Start 10 ms earlier (syllable in karaoke)</source>
         <translation>Start 10 ms wcześniej (sylaba w karaoke)</translation>
     </message>
@@ -2106,6 +2126,10 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Podziel linijki według łamań (\N)</translation>
     </message>
     <message>
+        <source>Select all lines</source>
+        <translation>Zaznacz wszystkie linijki</translation>
+    </message>
+    <message>
         <source>Select all lines visible on video</source>
         <translation>Zaznacz wszystkie linijki widoczne na wideo</translation>
     </message>
@@ -3576,6 +3600,58 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
         <translation>Skrót</translation>
     </message>
     <message>
+        <source>Import from Aegisub</source>
+        <translation>Import z Aegisuba</translation>
+    </message>
+    <message>
+        <source>&quot;%1&quot; could not be read: %2</source>
+        <translation>Nie udało się odczytać pliku „%1”: %2</translation>
+    </message>
+    <message>
+        <source>&quot;%1&quot; is not a hotkey file of Aegisub (hotkey.json).</source>
+        <translation>„%1” nie jest plikiem skrótów Aegisuba (hotkey.json).</translation>
+    </message>
+    <message>
+        <source>the script is not loaded</source>
+        <translation>skrypt nie jest wczytany</translation>
+    </message>
+    <message>
+        <source>no such command here</source>
+        <translation>nie ma tu takiego polecenia</translation>
+    </message>
+    <message>
+        <source>no such key here</source>
+        <translation>nie ma tu takiego klawisza</translation>
+    </message>
+    <message>
+        <source>The keys here already do what they do in that file.</source>
+        <translation>Skróty działają już tutaj tak, jak w tym pliku.</translation>
+    </message>
+    <message>
+        <source>These keys will do what they do in Aegisub. The other keys stay as they are.</source>
+        <translation>Te skróty będą działać tak, jak w Aegisubie. Pozostałe się nie zmienią.</translation>
+    </message>
+    <message>
+        <source>Instead of</source>
+        <translation>Zamiast</translation>
+    </message>
+    <message>
+        <source>These keys cannot be taken over:</source>
+        <translation>Tych skrótów nie da się przejąć:</translation>
+    </message>
+    <message>
+        <source>Command in Aegisub</source>
+        <translation>Polecenie w Aegisubie</translation>
+    </message>
+    <message>
+        <source>Reason</source>
+        <translation>Powód</translation>
+    </message>
+    <message>
+        <source>Import</source>
+        <translation>Importuj</translation>
+    </message>
+    <message>
         <source>Change...</source>
         <translation>Zmień...</translation>
     </message>
@@ -3590,6 +3666,14 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
     <message>
         <source>Restore all hotkeys to their defaults?</source>
         <translation>Przywrócić domyślne wszystkie skróty klawiszowe?</translation>
+    </message>
+    <message>
+        <source>Import from Aegisub...</source>
+        <translation>Importuj z Aegisuba...</translation>
+    </message>
+    <message>
+        <source>Aegisub&apos;s hotkeys (*.json);;All files (*)</source>
+        <translation>Skróty Aegisuba (*.json);;Wszystkie pliki (*)</translation>
     </message>
     <message>
         <source>Load script</source>

@@ -28,6 +28,8 @@ void MainWindow::buildEditMenu(Menus &menus) {
         tab()->reselect();
     });
     add("redo", tr("Redo"), QKeySequence("Ctrl+Y"), edit, [=] { tab()->redo(); });
+    for (const char *id : {"undo", "redo"}) // the text comes to name the step
+        action(id)->setProperty("name", fs::plainText(action(id)->text()));
     add("history", tr("History"), QKeySequence("Ctrl+Shift+H"), edit, [=] { HistoryDialog(tab()).exec(); });
     edit->addSeparator();
     // Aegisub's edit/line/copy, cut and paste: the grid's, as commands with keys of their own (the grid
@@ -95,6 +97,8 @@ void MainWindow::buildEditMenu(Menus &menus) {
                                                      {"splitChars", 2},  {"splitWords", 3}, {"splitWraps", 4}};
     for (int k = 0; k < 6; ++k)
         add(splitIds[k].first, tr(splitNames[k]), {}, splitMenu, [=] { tab()->grid()->splitRows(splitIds[k].second); });
+    // Aegisub's subtitle/select/all: the lines the grid shows, as Ctrl+A in it
+    add("selectAll", tr("Select all lines"), {}, lines, [=] { tab()->grid()->selectAllShown(); });
     add("selectOnVideo", tr("Select all lines visible on video"), {}, lines,
         [=] { tab()->grid()->selectVisibleOnVideo(); });
     add("deleteText", tr("Delete text"), QKeySequence("Alt+Del"), lines, [=] { tab()->grid()->deleteText(); });

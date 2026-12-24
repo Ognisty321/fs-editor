@@ -49,6 +49,7 @@ qt_add_executable(fsed WIN32 MACOSX_BUNDLE
     src/visualtools.h src/visualtools.cpp
     src/audiobox.h src/audiobox.cpp
     src/dialogutil.h src/dialogutil.cpp
+    src/aegisubhotkeys.h src/aegisubhotkeys.cpp
     src/findreplace.h src/findreplace.cpp
     src/selectlines.h src/selectlines.cpp
     src/styleeditor.h src/styleeditor.cpp

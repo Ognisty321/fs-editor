@@ -716,8 +716,9 @@ QWidget *AudioBox::buttonRow() {
         h->addWidget(b);
         return b;
     };
-    auto toggle = [&](const QString &text, const QString &tip, bool *flag, const char *key, auto after) {
+    auto toggle = [&](const QString &text, const QString &tip, bool *flag, const char *key, auto after, const char *id = nullptr) {
         auto *b = new QToolButton(row);
+        if (id) b->setProperty("command", id);
         b->setText(text);
         b->setToolTip(tip);
         b->setCheckable(true);
@@ -750,12 +751,12 @@ QWidget *AudioBox::buttonRow() {
     btn("✓", tr("Apply changes (commit)"), "audioCommit", true)->setIcon(icon("check", green));
     btn("⌖", tr("Go to selection"), "audioGoTo")->setIcon(icon("focus-centered", teal));
     h->addSpacing(8);
-    toggle("K", tr("Enable / disable karaoke creation"), &m_karaoke, "karaoke", [this] { karaokeChanged(); })->setIcon(icon("microphone", teal));
+    toggle("K", tr("Enable / disable karaoke creation"), &m_karaoke, "karaoke", [this] { karaokeChanged(); }, "audioKaraoke")->setIcon(icon("microphone", teal));
     toggle("Ks", tr("Enable / disable automatic splitting of syllables"), &m_autoSplit, "autoSplit", [] {})->setIcon(icon("wave-saw-tool", teal));
-    toggle("AC", tr("Automatically apply changes"), &m_autoCommit, "autoCommit", [] {})->setIcon(icon("check-auto", teal));
-    toggle("NL", tr("Go to the next line after applying changes"), &m_nextOnCommit, "nextOnCommit", [] {})->setIcon(icon("arrow-down-bar", teal));
-    toggle("AS", tr("Automatic scrolling to the active line"), &m_autoScroll, "autoScroll", [] {})->setIcon(icon("arrow-autofit-width", teal));
-    m_spectrumToggle = toggle("Sp", tr("Spectrum mode"), &m_spectrum, "spectrum", [this] { m_view->dataChanged(); });
+    toggle("AC", tr("Automatically apply changes"), &m_autoCommit, "autoCommit", [] {}, "audioAutoCommit")->setIcon(icon("check-auto", teal));
+    toggle("NL", tr("Go to the next line after applying changes"), &m_nextOnCommit, "nextOnCommit", [] {}, "audioNextOnCommit")->setIcon(icon("arrow-down-bar", teal));
+    toggle("AS", tr("Automatic scrolling to the active line"), &m_autoScroll, "autoScroll", [] {}, "audioAutoScroll")->setIcon(icon("arrow-autofit-width", teal));
+    m_spectrumToggle = toggle("Sp", tr("Spectrum mode"), &m_spectrum, "spectrum", [this] { m_view->dataChanged(); }, "audioSpectrumMode");
     m_spectrumToggle->setIcon(icon("chart-histogram", teal));
     toggle("En", tr("Enhance speech frequencies in the spectrum"), &m_enhance, "enhance", [this] { m_view->dataChanged(); })->setIcon(icon("music-bolt", teal));
     h->addStretch();
@@ -1351,6 +1352,12 @@ static const PanelKey kAudioKeys[] = {
     {"audioGoStart", QT_TRANSLATE_NOOP("AudioBox", "Go to selection start"), ""},
     {"audioGoEnd", QT_TRANSLATE_NOOP("AudioBox", "Go to selection end"), ""},
     {"audioLeadBoth", QT_TRANSLATE_NOOP("AudioBox", "Add lead-in and lead-out"), ""},
+    // its audio/karaoke and audio/opt/*: the buttons that stay pressed
+    {"audioKaraoke", QT_TRANSLATE_NOOP("AudioBox", "Karaoke mode on or off"), ""},
+    {"audioAutoCommit", QT_TRANSLATE_NOOP("AudioBox", "Applying changes automatically on or off"), ""},
+    {"audioNextOnCommit", QT_TRANSLATE_NOOP("AudioBox", "Going to the next line after a commit on or off"), ""},
+    {"audioAutoScroll", QT_TRANSLATE_NOOP("AudioBox", "Scrolling to the active line on or off"), ""},
+    {"audioSpectrumMode", QT_TRANSLATE_NOOP("AudioBox", "Spectrum on or off"), ""},
     {"audioStartEarlier", QT_TRANSLATE_NOOP("AudioBox", "Start 10 ms earlier (syllable in karaoke)"), "Num+4"},
     {"audioStartLater", QT_TRANSLATE_NOOP("AudioBox", "Start 10 ms later (syllable in karaoke)"), "Num+6"},
     {"audioShorter", QT_TRANSLATE_NOOP("AudioBox", "End 10 ms earlier (syllable in karaoke)"), "Num+-"},
@@ -1411,6 +1418,9 @@ void AudioBox::runCommand(const QString &id) {
     else if (id == "audioLonger" || id == "audioLongerAlt") modifyLength(1, false);
     else if (id == "audioShorterShift") modifyLength(-1, true);
     else if (id == "audioLongerShift") modifyLength(1, true);
+    else // a button that stays pressed
+        for (auto *b : findChildren<QToolButton *>())
+            if (b->isCheckable() && b->property("command").toString() == id) b->toggle();
 }
 
 void AudioBox::keyPressEvent(QKeyEvent *e) {

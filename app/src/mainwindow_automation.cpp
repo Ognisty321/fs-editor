@@ -150,6 +150,7 @@ void MainWindow::buildAutomationMenu() {
         showHotkey(a);
         a->setToolTip(fs::q(mi.description));
         a->setProperty("macroId", qulonglong(id));
+        a->setProperty("aegisubCommand", fs::q(mi.command)); // for its hotkey file
     }
     if (m_autoloadJob) m_automationMenu->addAction(tr("Loading the autoload scripts..."))->setEnabled(false);
     if (!m_autoloaded) { // the hotkeys of the scripts not loaded yet load them first

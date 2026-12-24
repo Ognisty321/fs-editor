@@ -915,6 +915,7 @@ impl Automation {
                 id,
                 script: self.scripts[s].name.clone(),
                 name: self.scripts[s].macros[m].name.clone(),
+                command: self.scripts[s].command_id(m),
                 description: self.scripts[s].macros[m].description.clone(),
             })
             .collect()

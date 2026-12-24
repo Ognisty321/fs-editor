@@ -798,7 +798,7 @@ void Grid::keyPressEvent(QKeyEvent *e) {
     case Qt::Key_Enter: m_tab->edit()->focusText(); return;
     default:
         if (e->matches(QKeySequence::SelectAll)) {
-            m_tab->setSelection(m_vis, m_tab->active());
+            selectAllShown();
             return;
         }
         if (e->matches(QKeySequence::Copy)) return copy();
@@ -926,6 +926,10 @@ void Grid::makeContinuous(bool next) {
 
 void Grid::selectNear(qint64 ms) {
     if (const qint64 row = m_tab->s().row_near(ms); row >= 0) m_tab->setActive(int(row), true, false);
+}
+
+void Grid::selectAllShown() {
+    if (!m_vis.empty()) m_tab->setSelection(m_vis, m_tab->active());
 }
 
 void Grid::selectVisibleOnVideo() {

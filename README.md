@@ -74,7 +74,7 @@ The [full list of features](docs/FEATURES.md) has the rest.
 | Aegisub macros | Copy them into `automation` in [the user folder](docs/GUIDE.md#where-files-are-kept), or point the settings at Aegisub's own folder |
 | Style storages or catalogs (`.sty`) | Copy them into `catalog` in the user folder |
 | Kainote's keys in your fingers | They are the defaults: see [the shortcuts](docs/SHORTCUTS.md) |
-| Aegisub's keys in your fingers | Set them in **File → Hotkeys**, per panel as in Aegisub |
+| Aegisub's keys in your fingers | **File → Hotkeys → Import from Aegisub...** takes them over, per panel as in Aegisub |
 | Scripts in Kainote's translation mode | Open them; the same markers are read and written |
 
 The guide lists the known differences [from Aegisub](docs/GUIDE.md#coming-from-aegisub) and [from Kainote](docs/GUIDE.md#coming-from-kainote).

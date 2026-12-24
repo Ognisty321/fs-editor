@@ -445,6 +445,8 @@ pub mod ffi {
         id: usize,
         script: String,
         name: String,
+        /// What Aegisub's hotkey.json calls it.
+        command: String,
         description: String,
     }
 

@@ -75,6 +75,7 @@ public:
     void insertRow(bool after, int timeMode);
     void moveSelection(int delta); // by that many rows, the hidden ones counted
     void moveShown(int steps);     // past that many of the rows the grid shows
+    void selectAllShown();
     void selectVisibleOnVideo();
     void selectNear(qint64 ms); // Kainote's: the line showing at ms, else the one starting nearest
     void splitRows(int how);

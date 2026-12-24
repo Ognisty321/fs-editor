@@ -541,14 +541,23 @@ int main(int argc, char **argv) {
                 if (auto *line = qobject_cast<SubsTextEdit *>(on)) line->moveCursor(QTextCursor::End);
                 const QKeyCombination k = seq[0];
                 const auto mods = k.keyboardModifiers();
+                // a digit with Shift comes as the character it types, its key by the system's own code
+                int key = k.key();
+                quint32 scan = 0, vk = 0;
+                if (mods == Qt::ShiftModifier && key >= Qt::Key_0 && key <= Qt::Key_9) {
+                    const int digit = key - Qt::Key_0;
+                    vk = quint32(key);
+                    scan = quint32(digit ? digit + 9 : 19);
+                    key = ")!@#$%^&*("[digit];
+                }
                 QString typed;
-                if (!(mods & (Qt::ControlModifier | Qt::AltModifier)) && k.key() < Qt::Key_Escape) typed = QChar(ushort(k.key()));
+                if (!(mods & (Qt::ControlModifier | Qt::AltModifier)) && key < Qt::Key_Escape) typed = QChar(ushort(key));
                 if (!(mods & Qt::ShiftModifier)) typed = typed.toLower();
-                QKeyEvent ask(QEvent::ShortcutOverride, k.key(), mods, typed);
+                QKeyEvent ask(QEvent::ShortcutOverride, key, mods, scan, vk, 0, typed);
                 ask.ignore();
                 QApplication::sendEvent(on, &ask);
                 if (ask.isAccepted() || !w.runHotkey(&ask, KeyContext::Everywhere)) {
-                    QKeyEvent press(QEvent::KeyPress, k.key(), mods, typed);
+                    QKeyEvent press(QEvent::KeyPress, key, mods, scan, vk, 0, typed);
                     QApplication::sendEvent(on, &press);
                 }
                 const int row = w.current()->active();
@@ -572,6 +581,10 @@ int main(int argc, char **argv) {
                 else if (a) a->trigger();
             }
         });
+    // FSED_SMOKE_HOTKEYS=file imports that hotkey.json of Aegisub's, up to the question what to change
+    if (const QString f = qEnvironmentVariable("FSED_SMOKE_HOTKEYS"); !f.isEmpty())
+        QTimer::singleShot(std::max(600, qEnvironmentVariableIntValue("FSED_SMOKE_MS") / 3), &w,
+                           [&w, f] { w.importAegisubHotkeys(f, &w); });
     // FSED_SMOKE_MENU="Automation" opens that menu of the window, or a submenu of it, by its title;
     // "video>Audio streams" opens the video's context menu with that submenu shown ("tabs>..." the
     // tab bar's, "edit:7>..." the line text's at its character 7), more ">" for submenus in it; an

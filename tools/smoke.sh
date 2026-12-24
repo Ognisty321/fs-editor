@@ -89,6 +89,29 @@ if run keys FSED_SMOKE_ROW=3 FSED_SMOKE_SET="hotkeys/nextLine=Ctrl+Down|Video:K;
     expect field:Ctrl+K "of $((lines - 1)),"
 fi
 
+# Aegisub's hotkey file: its keys do here what they do there, a panel's in that panel only, those of
+# the keypad and with Shift too; the ones it does not name stay
+cat >"$out/hotkey.json" <<'EOF'
+{"Default": {"grid/line/next": ["Ctrl-KP_2"], "edit/line/delete": ["Ctrl-Delete"], "app/minimize": ["Ctrl-J"]},
+ "Audio": {"time/next": ["X"], "edit/line/duplicate": ["Shift-1"]},
+ "Subtitle Grid": {"grid/line/prev": [{"modifiers": ["Ctrl"], "key": "K"}]}}
+EOF
+if run import FSED_SMOKE_ROW=3 FSED_SMOKE_MS=6000 FSED_SMOKE_HOTKEYS="$out/hotkey.json" FSED_SMOKE_SET="main/language=en" \
+    FSED_SMOKE_CLICK=Import FSED_SMOKE_CLICK_MS=4000 \
+    FSED_SMOKE_KEYS="edit:Ctrl+Num+2;grid:Ctrl+K;edit:Ctrl+K;grid:Ctrl+Down;audio:Shift+1;audio:Ctrl+Del" -- "$subs"; then
+    expect() { # <entry> <what its line says>
+        grep -F "key $1:" "$out/import.log" | grep -q -- "$2" || fail "import: $1: $(grep -F "key $1:" "$out/import.log")"
+    }
+    lines=$(sed -n 's/^key edit:Ctrl+Num+2: line [0-9]* of \([0-9]*\),.*/\1/p' "$out/import.log" | tr -d '\r')
+    lines=${lines:-0}
+    expect edit:Ctrl+Num+2 "line 5 of $lines,"
+    expect grid:Ctrl+K "line 4 of $lines,"
+    expect edit:Ctrl+K "line 4 of $lines,"        # the grid's only
+    expect grid:Ctrl+Down "line 5 of $lines,"     # a key from before the import
+    expect audio:Shift+1 "line 6 of $((lines + 1)),"
+    expect audio:Ctrl+Del "of $lines,"
+fi
+
 # each window a menu command opens
 for id in styleManager properties fontCollector findReplace selectLines settings hotkeys resample attachments \
     spellChecker shiftTimes history automationManager kanjiTimer stylingAssistant translationAssistant; do
