@@ -544,12 +544,16 @@ void VideoView::keyPressEvent(QKeyEvent *e) {
         updateOverlay();
         return;
     }
-    if (const char *id = m_box->tab()->main()->panelCommand(e, VideoBox::keys())) return m_box->runCommand(id);
-    switch (e->key()) { // the frame steps are the window's Left/Right too
-    case Qt::Key_Left: m_box->stepFrames(-1); return;
-    case Qt::Key_Right: m_box->stepFrames(1); return;
-    case Qt::Key_Escape: m_box->setFullscreen(false); return;
-    }
+    const auto *main = m_box->tab()->main();
+    if (main->runHotkey(e, KeyContext::Video, [this](const QString &id) { m_box->runCommand(id); })) return;
+    if (!(e->modifiers() & ~Qt::KeypadModifier))
+        switch (e->key()) { // the frame steps are the window's Left/Right too
+        case Qt::Key_Left: m_box->stepFrames(-1); return;
+        case Qt::Key_Right: m_box->stepFrames(1); return;
+        case Qt::Key_Escape: m_box->setFullscreen(false); return;
+        }
+    // a plain key the video has no use for, which it kept from the window's shortcuts
+    if (main->runHotkey(e, KeyContext::Everywhere)) return;
     RhiView::keyPressEvent(e);
 }
 

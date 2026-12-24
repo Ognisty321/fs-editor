@@ -1414,6 +1414,9 @@ void AudioBox::runCommand(const QString &id) {
 }
 
 void AudioBox::keyPressEvent(QKeyEvent *e) {
-    if (const char *id = m_tab->main()->panelCommand(e, kAudioKeys)) return runCommand(id);
+    const auto *main = m_tab->main();
+    if (main->runHotkey(e, KeyContext::Audio, [this](const QString &id) { runCommand(id); })) return;
+    // a plain key the audio has no use for, which its view kept from the window's shortcuts
+    if (main->runHotkey(e, KeyContext::Everywhere)) return;
     QWidget::keyPressEvent(e);
 }

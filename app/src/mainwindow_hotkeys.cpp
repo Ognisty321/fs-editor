@@ -1,5 +1,6 @@
-// MainWindow's keys: a command's keys shown and changed, the hotkey window, and the event
-// filter that gives a panel its own keys before the window's shortcuts take them.
+// MainWindow's keys: a command's keys, everywhere or in one panel, looked up, shown and changed;
+// the hotkey window; and the event filter that gives a panel its keys before the window's
+// shortcuts take them.
 #include "mainwindow_p.h"
 
 #include "audiobox.h"
@@ -10,10 +11,13 @@
 #include "videobox.h"
 #include "visualtools.h"
 
+#include <QAbstractSpinBox>
 #include <QApplication>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDropEvent>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QKeySequenceEdit>
@@ -35,7 +39,7 @@
 #include <QVBoxLayout>
 
 #include <functional>
-#include <span>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -45,85 +49,268 @@ QString commandName(const QAction *a) {
     return name.isValid() ? name.toString() : fs::plainText(a->text());
 }
 
-void showHotkey(QAction *a) {
-    const QString key = QKeySequence::listToString(a->shortcuts(), QKeySequence::NativeText);
-    a->setToolTip(key.isEmpty() ? commandName(a) : QString("%1 (%2)").arg(commandName(a), key));
+namespace {
+// By KeyContext. The settings name a context as Aegisub's hotkey.json does.
+struct ContextName {
+    const char *id, *title;
+};
+constexpr ContextName kContexts[] = {
+    {"Default", QT_TRANSLATE_NOOP("MainWindow", "Everywhere")},
+    {"Video", QT_TRANSLATE_NOOP("MainWindow", "Video")},
+    {"Audio", QT_TRANSLATE_NOOP("MainWindow", "Audio")},
+    {"Subtitle Grid", QT_TRANSLATE_NOOP("MainWindow", "Grid")},
+    {"Subtitle Edit Box", QT_TRANSLATE_NOOP("MainWindow", "Edit box")},
+    {"Styling Assistant", QT_TRANSLATE_NOOP("MainWindow", "Styling assistant")},
+    {"Translation Assistant", QT_TRANSLATE_NOOP("MainWindow", "Translation assistant")},
+};
+
+QString contextTitle(KeyContext c) { return QCoreApplication::translate("MainWindow", kContexts[int(c)].title); }
+
+// where the command's default key works; a panel's own command has its panel
+KeyContext homeContext(const QAction *a) { return KeyContext(a->property("context").toInt()); }
+
+QList<KeyBinding> defaultBindings(const QAction *a) {
+    const auto k = a->property("defaultKey").value<QKeySequence>();
+    return k.isEmpty() ? QList<KeyBinding>{} : QList{KeyBinding{homeContext(a), k}};
 }
 
-namespace {
-QList<QKeySequence> defaultKeys(const QAction *a) {
-    const auto k = a->property("defaultKey").value<QKeySequence>();
-    return k.isEmpty() ? QList<QKeySequence>{} : QList{k};
+// A saved key: "Ctrl+K", or "Audio:Ctrl+K" where it works in another place than the command's
+// default key does. Keys saved before there were contexts name none and stay what they were.
+KeyBinding parseBinding(const QString &s, KeyContext home) {
+    for (int c = 0; c < int(std::size(kContexts)); ++c)
+        if (const QString id = QString(kContexts[c].id) + ':'; s.startsWith(id))
+            return {KeyContext(c), QKeySequence(s.mid(id.size()))};
+    return {home, QKeySequence(s)};
+}
+
+QString savedBinding(const KeyBinding &b, KeyContext home) {
+    return (b.context == home ? QString() : QString(kContexts[int(b.context)].id) + ':') + b.key.toString();
+}
+
+QString bindingText(const KeyBinding &b) {
+    const QString key = b.key.toString(QKeySequence::NativeText);
+    return b.context == KeyContext::Everywhere ? key : contextTitle(b.context) + ": " + key;
+}
+
+// the panel the widget is or is part of, in the main window or in one of its own (the detached video)
+KeyContext contextOf(const QWidget *w) {
+    for (; w; w = w->isWindow() ? nullptr : w->parentWidget()) {
+        if (qobject_cast<const VideoBox *>(w)) return KeyContext::Video;
+        if (qobject_cast<const AudioBox *>(w)) return KeyContext::Audio;
+        if (qobject_cast<const Grid *>(w)) return KeyContext::Grid;
+        if (qobject_cast<const EditBox *>(w)) return KeyContext::EditBox;
+    }
+    return KeyContext::Everywhere;
+}
+
+bool isFunctionKey(const QKeyEvent *e) { return e->key() >= Qt::Key_F1 && e->key() <= Qt::Key_F35; }
+
+// whether the key types or moves the cursor in that widget, a text field
+bool typesInto(const QWidget *w, const QKeyEvent *e) {
+    const auto *box = qobject_cast<const QComboBox *>(w);
+    if (!w->testAttribute(Qt::WA_InputMethodEnabled) && !(box && box->isEditable()) && !qobject_cast<const QAbstractSpinBox *>(w))
+        return false;
+    const auto mods = e->modifiers() & (Qt::ControlModifier | Qt::AltModifier);
+    if (!mods) return !isFunctionKey(e);
+    // AltGr comes as Ctrl and Alt: with a text it types a letter
+    return mods == (Qt::ControlModifier | Qt::AltModifier) && !e->text().isEmpty() && e->text().at(0).isPrint();
 }
 } // namespace
 
+QList<KeyBinding> MainWindow::bindings(const QAction *a) const {
+    QList<KeyBinding> l;
+    for (const auto &k : a->shortcuts()) l.append({KeyContext::Everywhere, k});
+    for (const auto &b : m_panelKeys)
+        if (b.action == a) l.append(b);
+    return l;
+}
+
+void MainWindow::setBindings(QAction *a, const QList<KeyBinding> &keys) {
+    std::erase_if(m_panelKeys, [a](const PanelBinding &b) { return !b.action || b.action == a; });
+    QList<QKeySequence> everywhere;
+    for (const auto &b : keys)
+        if (b.key.isEmpty()) continue;
+        else if (b.context == KeyContext::Everywhere) everywhere << b.key;
+        else m_panelKeys.push_back({b, a});
+    a->setShortcuts(everywhere);
+    showHotkey(a);
+}
+
+void MainWindow::loadBindings(QAction *a) {
+    // any number of keys per command, as Aegisub binds them; "" when all were taken off
+    const QVariant saved = QSettings().value("hotkeys/" + a->objectName());
+    if (!saved.isValid()) return setBindings(a, defaultBindings(a));
+    QList<KeyBinding> keys;
+    for (const QString &k : saved.toStringList()) keys << parseBinding(k, homeContext(a));
+    setBindings(a, keys);
+}
+
+QString MainWindow::keysText(const QAction *a) const {
+    QStringList l;
+    for (const auto &b : bindings(a)) l << bindingText(b);
+    return l.join(", ");
+}
+
+QString MainWindow::keysIn(const QString &id, KeyContext context) const {
+    const QAction *a = action(id);
+    if (!a) return {};
+    QStringList own, everywhere;
+    for (const auto &b : bindings(a))
+        if (b.context == context || b.context == KeyContext::Everywhere)
+            (b.context == context ? own : everywhere) << b.key.toString(QKeySequence::NativeText);
+    return (own + everywhere).join(", ");
+}
+
+void MainWindow::showHotkey(QAction *a) const {
+    const QString key = keysText(a);
+    a->setToolTip(key.isEmpty() ? commandName(a) : QString("%1 (%2)").arg(commandName(a), key));
+}
+
+QAction *MainWindow::hotkey(const QKeyEvent *e, KeyContext context) const {
+    // composed text (a dead key, Alt+numpad) has no key: its empty sequence would match every unbound command
+    if (e->key() == 0 || e->key() == Qt::Key_unknown) return nullptr;
+    // without translation mode these do nothing: their keys (Ctrl+D, Alt+Down) stay the window's
+    const auto idle = [this](const QAction *a) {
+        const QString id = a->objectName();
+        return (id == "editNextDoubtful" || id == "editNextUntranslated" || id == "editSetDoubtful") &&
+               !(current() && current()->s().file_info().tl_mode);
+    };
+    const auto pressed = Qt::Key(e->key()), key = pressed == Qt::Key_Enter ? Qt::Key_Return : pressed;
+    QList<QKeySequence> tries; // most keys are one
+    for (const auto mods : {e->modifiers(), e->modifiers() & ~Qt::KeypadModifier})
+        for (const auto k : {pressed, key})
+            if (const QKeySequence s(QKeyCombination(mods, k)); !tries.contains(s)) tries << s;
+    for (const auto &s : std::as_const(tries)) {
+        // hidden: a macro of another file's script
+        if (context == KeyContext::Everywhere) {
+            for (auto *a : m_actions)
+                if (a->isVisible() && a->shortcuts().contains(s)) return a;
+        } else {
+            for (const auto &b : m_panelKeys)
+                if (b.context == context && b.key == s && b.action && b.action->isVisible() && !idle(b.action))
+                    return b.action;
+        }
+    }
+    return nullptr;
+}
+
+bool MainWindow::runHotkey(const QKeyEvent *e, KeyContext context, const std::function<void(const QString &)> &own) const {
+    QAction *a = hotkey(e, context);
+    if (!a) return false;
+    if (own && homeContext(a) == context) own(a->objectName());
+    else a->trigger();
+    return true;
+}
+
 void MainWindow::assignHotkey(QAction *action) {
     const QPointer<QAction> a(action); // a script read again meanwhile takes its macros' actions away
+    const KeyContext home = homeContext(a);
     QDialog d(this);
     d.setWindowTitle(tr("Hotkey for \"%1\"").arg(commandName(a)));
     auto *v = new QVBoxLayout(&d);
     v->addWidget(new QLabel(tr("Each of these keys runs the command:"), &d));
-    auto *rows = new QVBoxLayout;
-    v->addLayout(rows);
-    std::vector<QKeySequenceEdit *> edits;
-    std::function<void(const QKeySequence &)> addEdit = [&](const QKeySequence &k) {
-        auto *e = new QKeySequenceEdit(k, &d);
+    auto *rowsLayout = new QVBoxLayout;
+    v->addLayout(rowsLayout);
+    struct Row {
+        QKeySequenceEdit *key;
+        QComboBox *where;
+        KeyBinding binding() const { return {KeyContext(where->currentIndex()), key->keySequence()}; }
+    };
+    std::vector<Row> rows;
+    // what the same keys run in the other places: allowed, the panel's comes first while it has
+    // the keyboard
+    auto *others = new QLabel(&d);
+    others->setTextFormat(Qt::PlainText);
+    others->setWordWrap(true);
+    const auto showOthers = [&, others] {
+        QStringList l;
+        for (const auto &row : rows)
+            for (const auto *other : std::as_const(m_actions)) {
+                if (other == a || row.key->keySequence().isEmpty()) continue;
+                for (const auto &b : bindings(other))
+                    if (b.key == row.binding().key && b.context != row.binding().context)
+                        l << tr("%1: %2 runs \"%3\"")
+                                 .arg(contextTitle(b.context), b.key.toString(QKeySequence::NativeText), commandName(other));
+            }
+        l.removeDuplicates();
+        others->setText(l.isEmpty() ? QString() : tr("The same key in other places:") + '\n' + l.join('\n'));
+        others->setVisible(!l.isEmpty());
+    };
+    const std::function<void(const KeyBinding &)> addRow = [&](const KeyBinding &b) {
+        auto *line = new QHBoxLayout;
+        auto *e = new QKeySequenceEdit(b.key, &d);
         e->setMaximumSequenceLength(1);
         e->setClearButtonEnabled(true);
-        rows->addWidget(e);
-        edits.push_back(e);
+        auto *where = new QComboBox(&d);
+        where->setToolTip(tr("Where the key works: everywhere, or only while that panel has the keyboard"));
+        for (int c = 0; c < int(std::size(kContexts)); ++c) where->addItem(contextTitle(KeyContext(c)));
+        where->setCurrentIndex(int(b.context));
+        line->addWidget(e, 1);
+        line->addWidget(where);
+        rowsLayout->addLayout(line);
+        rows.push_back({e, where});
         // a free row stays last, for one more key
         connect(e, &QKeySequenceEdit::keySequenceChanged, &d, [&, e](const QKeySequence &s) {
-            if (!s.isEmpty() && e == edits.back()) addEdit({});
+            if (!s.isEmpty() && e == rows.back().key) addRow({home, {}});
+            showOthers();
         });
+        connect(where, &QComboBox::currentIndexChanged, &d, showOthers);
     };
-    for (const auto &k : a->shortcuts()) addEdit(k);
-    addEdit({});
+    for (const auto &b : bindings(a)) addRow(b);
+    addRow({home, {}});
+    v->addWidget(others);
+    showOthers();
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Reset, &d);
     bb->button(QDialogButtonBox::Reset)->setText(tr("Clear"));
     connect(bb->button(QDialogButtonBox::Reset), &QPushButton::clicked, &d, [&] {
-        for (auto *e : edits) e->clear();
+        for (const auto &row : rows) row.key->clear();
     });
     connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     v->addWidget(bb);
-    edits.front()->setFocus(); // a typed key replaces the first, as with one key per command
+    rows.front().key->setFocus(); // a typed key replaces the first, as with one key per command
     const bool accepted = d.exec() == QDialog::Accepted;
     // the dialog's end takes the edits' focus, which signals into the locals gone by then
-    for (auto *e : edits) disconnect(e, nullptr, &d, nullptr);
+    for (const auto &row : rows) {
+        disconnect(row.key, nullptr, &d, nullptr);
+        disconnect(row.where, nullptr, &d, nullptr);
+    }
     if (!accepted || !a) return;
-    QList<QKeySequence> keys;
-    for (auto *e : edits)
-        if (!e->keySequence().isEmpty() && !keys.contains(e->keySequence())) keys << e->keySequence();
+    QList<KeyBinding> keys;
+    for (const auto &row : rows)
+        if (const auto b = row.binding(); !b.key.isEmpty() && !keys.contains(b)) keys << b;
     setHotkey(a, keys);
 }
 
 // Takes each key over from another command after asking (that one keeps its other keys); default
-// keys are not stored, so a new default applies.
-bool MainWindow::setHotkey(QAction *a, const QList<QKeySequence> &keys) {
-    const auto store = [](QAction *x) {
+// keys are not stored, so a new default applies. A key clashes only within one context: the same
+// key of a panel and of the whole window go one before the other, as Aegisub looks them up.
+bool MainWindow::setHotkey(QPointer<QAction> a, const QList<KeyBinding> &keys) {
+    std::vector<std::pair<QPointer<QAction>, KeyBinding>> taken;
+    for (auto *other : std::as_const(m_actions))
+        for (const auto &b : bindings(other))
+            if (other != a && keys.contains(b)) taken.push_back({other, b});
+    // all asked before the first is taken: a No leaves every key where it was
+    for (const auto &[other, b] : taken)
+        if (other && !confirm(tr("%1 is used by \"%2\". Take it over?").arg(bindingText(b), commandName(other)))) return false;
+    if (!a) return false; // its script was read again under the question
+    const auto store = [this](QAction *x, const QList<KeyBinding> &now) {
+        setBindings(x, now);
         QSettings st;
+        const QString at = "hotkeys/" + x->objectName();
         QStringList l;
-        for (const auto &k : x->shortcuts()) l << k.toString();
-        if (x->shortcuts() == defaultKeys(x)) st.remove("hotkeys/" + x->objectName());
-        else if (l.isEmpty()) st.setValue("hotkeys/" + x->objectName(), QString()); // an empty list reads back as unset
-        else st.setValue("hotkeys/" + x->objectName(), l);
-        showHotkey(x);
+        for (const auto &b : now) l << savedBinding(b, homeContext(x));
+        if (now == defaultBindings(x)) st.remove(at);
+        else if (l.isEmpty()) st.setValue(at, QString()); // an empty list reads back as unset
+        else st.setValue(at, l);
     };
-    for (const auto &key : keys)
-        for (auto *other : std::as_const(m_actions)) {
-            // the audio's keys and the window's are apart
-            if (other == a || !other->shortcuts().contains(key) || other->property("context") != a->property("context"))
-                continue;
-            if (!confirm(tr("%1 is used by \"%2\". Take it over?").arg(key.toString(), commandName(other))))
-                return false;
-            auto left = other->shortcuts();
-            left.removeAll(key);
-            other->setShortcuts(left);
-            store(other);
-        }
-    a->setShortcuts(keys);
-    store(a);
+    for (const auto &[other, b] : taken) {
+        if (!other) continue;
+        auto left = bindings(other);
+        left.removeAll(b);
+        store(other, left);
+    }
+    store(a, keys);
     return true;
 }
 
@@ -166,7 +353,7 @@ void MainWindow::editHotkeys() {
     // the keys stay in sight next to a long macro name
     list->header()->setStretchLastSection(false);
     list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    const auto refresh = [list] {
+    const auto refresh = [list, this] {
         // the columns are fitted once at the end: fitted to the contents they were measured again,
         // every line of them, for each line changed (a second for each key set)
         for (int c : {1, 2}) list->header()->setSectionResizeMode(c, QHeaderView::Fixed);
@@ -175,9 +362,9 @@ void MainWindow::editHotkeys() {
             const auto a = it->data(0, Qt::UserRole).value<QPointer<QAction>>();
             it->setDisabled(!a);
             if (!a) continue;
-            it->setText(2, QKeySequence::listToString(a->shortcuts(), QKeySequence::NativeText));
+            it->setText(2, keysText(a));
             QFont f = it->font(0);
-            f.setBold(a->shortcuts() != defaultKeys(a));
+            f.setBold(bindings(a) != defaultBindings(a));
             it->setFont(2, f);
         }
         for (int c : {1, 2}) list->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
@@ -202,16 +389,13 @@ void MainWindow::editHotkeys() {
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, &d);
     connect(bb->addButton(tr("Change..."), QDialogButtonBox::ActionRole), &QPushButton::clicked, &d, change);
     connect(bb->addButton(tr("Default"), QDialogButtonBox::ActionRole), &QPushButton::clicked, &d, [=, this] {
-        if (auto *a = current()) setHotkey(a, defaultKeys(a));
+        if (auto *a = current()) setHotkey(a, defaultBindings(a));
         refresh();
     });
     connect(bb->addButton(tr("All defaults"), QDialogButtonBox::ResetRole), &QPushButton::clicked, &d, [=, this] {
         if (!confirm(tr("Restore all hotkeys to their defaults?"))) return;
         QSettings().remove("hotkeys");
-        for (auto *a : std::as_const(m_actions)) {
-            a->setShortcut(a->property("defaultKey").value<QKeySequence>());
-            showHotkey(a);
-        }
+        for (auto *a : std::as_const(m_actions)) setBindings(a, defaultBindings(a));
         refresh();
     });
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
@@ -274,6 +458,7 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
             }
         }
     // Kainote: Shift+click on a button assigns the key of its command; its tooltip names the key
+    // (a toolbar button's is its command's own, which has the keys)
     if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonDblClick || e->type() == QEvent::ToolTip)
         if (auto *b = qobject_cast<QAbstractButton *>(o); b && b->window() == this) {
             QString id = b->property("command").toString();
@@ -281,8 +466,8 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
                 id = tb->defaultAction()->objectName();
             if (QAction *a = id.isEmpty() ? nullptr : action(id)) {
                 if (e->type() == QEvent::ToolTip) {
-                    const QString key = a->shortcut().toString(QKeySequence::NativeText);
-                    if (key.isEmpty() || b->toolTip().isEmpty()) return false;
+                    const QString key = keysIn(id, homeContext(a)).section(", ", 0, 0);
+                    if (key.isEmpty() || b->toolTip().isEmpty() || b->toolTip() == a->toolTip()) return false;
                     QToolTip::showText(static_cast<QHelpEvent *>(e)->globalPos(), b->toolTip() + " (" + key + ")", b);
                     return true;
                 }
@@ -318,20 +503,29 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
             return true;
         }
     }
-    // Medusa mode: the audio's keys that type nothing (the keypad's, with Ctrl or Alt, F keys) time
-    // the line from anywhere outside the video and audio, which keep their own keys
-    if ((e->type() == QEvent::ShortcutOverride || e->type() == QEvent::KeyPress) && m_medusa && current() &&
-        !dynamic_cast<VideoView *>(o) && !dynamic_cast<AudioView *>(o)) {
+    if (e->type() == QEvent::ShortcutOverride || e->type() == QEvent::KeyPress) {
         auto *ke = static_cast<QKeyEvent *>(e);
         auto *w = qobject_cast<QWidget *>(o);
-        const bool typesNothing = (ke->modifiers() & (Qt::KeypadModifier | Qt::ControlModifier | Qt::AltModifier)) ||
-                                  (ke->key() >= Qt::Key_F1 && ke->key() <= Qt::Key_F35);
-        if (w && w->window() == this && typesNothing && current()->audio()->hasAudio())
-            if (const char *id = panelCommand(ke, AudioBox::keys())) {
-                if (e->type() == QEvent::KeyPress) current()->audio()->runCommand(id);
-                e->accept();
-                return true;
-            }
+        const bool media = dynamic_cast<VideoView *>(o) || dynamic_cast<AudioView *>(o);
+        // Medusa mode (Aegisub's "Always"): the audio's keys that type nothing (the keypad's, with Ctrl
+        // or Alt, F keys) time the line from anywhere outside the video and audio, before any other key
+        if (m_medusa && w && w->window() == this && !media && current() && current()->audio()->hasAudio() &&
+            ((ke->modifiers() & (Qt::KeypadModifier | Qt::ControlModifier | Qt::AltModifier)) || isFunctionKey(ke)) &&
+            hotkey(ke, KeyContext::Audio)) {
+            if (e->type() == QEvent::KeyPress) runHotkey(ke, KeyContext::Audio);
+            e->accept();
+            return true;
+        }
+        // A panel's other controls (the video's slider, the edit box's fields) have its context too: a
+        // command bound there runs, unless the key is typed. The panel's own keys, which play or edit
+        // the text, stay with its view or text. Those look their keys up themselves.
+        if (w && !media && !dynamic_cast<Grid *>(o) && !dynamic_cast<SubsTextEdit *>(o))
+            if (const auto c = contextOf(w); c != KeyContext::Everywhere && !typesInto(w, ke))
+                if (QAction *a = hotkey(ke, c); a && homeContext(a) != c) {
+                    if (e->type() == QEvent::KeyPress) a->trigger();
+                    e->accept();
+                    return true;
+                }
     }
     if (e->type() == QEvent::ShortcutOverride) {
         auto *ke = static_cast<QKeyEvent *>(e);
@@ -339,24 +533,27 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         const int k = ke->key();
         bool wanted = false;
         if (auto *vv = dynamic_cast<VideoView *>(o); vv || dynamic_cast<AudioView *>(o)) {
-            // the panel's own commands take their keys even with Ctrl or Alt
+            // the keys bound in the panel, even with Ctrl or Alt, and every plain key: the panel runs
+            // the window's command for one it has no use for
             wanted = (!(mods & Qt::ControlModifier) && !(mods & Qt::AltModifier) && k < Qt::Key_F1) ||
-                     panelCommand(ke, vv ? VideoBox::keys() : AudioBox::keys());
+                     hotkey(ke, vv ? KeyContext::Video : KeyContext::Audio);
             // Ctrl+A picks every point of a vector clip or drawing
             if (const int t = current()->video()->tools()->tool(); vv && (t == VisualTools::VClip || t == VisualTools::Draw))
                 wanted = wanted || ke->matches(QKeySequence::SelectAll);
         } else if (dynamic_cast<Grid *>(o)) {
-            // Alt+arrows are left to the window's commands (Aegisub's grid/move/up|down)
-            wanted = (!(mods & (Qt::ControlModifier | Qt::AltModifier)) &&
+            // Alt+arrows are left to the window's commands (Aegisub's grid/move/up|down); the audio's
+            // keys come after the window's, as in Aegisub's grid
+            wanted = hotkey(ke, KeyContext::Grid) ||
+                     (!(mods & (Qt::ControlModifier | Qt::AltModifier)) &&
                       (k == Qt::Key_Up || k == Qt::Key_Down || k == Qt::Key_PageUp || k == Qt::Key_PageDown ||
                        k == Qt::Key_Home || k == Qt::Key_End || k == Qt::Key_Return || k == Qt::Key_Enter)) ||
                      ke->matches(QKeySequence::SelectAll) || ke->matches(QKeySequence::Copy) ||
                      ke->matches(QKeySequence::Cut) || ke->matches(QKeySequence::Paste) ||
-                     (current()->audio()->hasAudio() && panelCommand(ke, AudioBox::keys()));
-        } else if (auto *text = dynamic_cast<SubsTextEdit *>(o)) {
-            wanted = panelCommand(ke, EditBox::keys());
+                     (current()->audio()->hasAudio() && !hotkey(ke, KeyContext::Everywhere) && hotkey(ke, KeyContext::Audio));
+        } else if (auto *text = dynamic_cast<SubsTextEdit *>(o); text && text->window() == this) {
+            wanted = hotkey(ke, KeyContext::EditBox);
             // the text box claims these keys for an undo of its own: they are the window's
-            if (!wanted && text->window() == this && (ke->matches(QKeySequence::Undo) || ke->matches(QKeySequence::Redo))) {
+            if (!wanted && (ke->matches(QKeySequence::Undo) || ke->matches(QKeySequence::Redo))) {
                 e->ignore();
                 return true;
             }
@@ -367,21 +564,4 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         }
     }
     return QMainWindow::eventFilter(o, e);
-}
-
-const char *MainWindow::panelCommand(const QKeyEvent *e, std::span<const PanelKey> keys) const {
-    // composed text (a dead key, Alt+numpad) has no key: its empty sequence would match every unbound command
-    if (e->key() == 0 || e->key() == Qt::Key_unknown) return nullptr;
-    const auto key = Qt::Key(e->key() == Qt::Key_Enter ? Qt::Key_Return : e->key());
-    // without translation mode these do nothing: their keys (Ctrl+D, Alt+Down) stay the window's
-    const auto idle = [this](const QByteArrayView id) {
-        return (id == "editNextDoubtful" || id == "editNextUntranslated" || id == "editSetDoubtful") &&
-               !(current() && current()->s().file_info().tl_mode);
-    };
-    for (const auto mods : {e->modifiers(), e->modifiers() & ~Qt::KeypadModifier}) {
-        const QKeySequence pressed(QKeyCombination(mods, key));
-        for (const auto &k : keys)
-            if (auto *a = action(k.id); a && a->shortcuts().contains(pressed) && !idle(k.id)) return k.id;
-    }
-    return nullptr;
 }

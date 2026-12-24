@@ -1148,7 +1148,7 @@ void SubsTextEdit::keyPressEvent(QKeyEvent *e) {
                                                                                                      : QChar(0x201E));
     }
     if (auto *mw = qobject_cast<MainWindow *>(window()))
-        if (const char *id = mw->panelCommand(e, EditBox::keys())) return emit keyCommand(id);
+        if (mw->runHotkey(e, KeyContext::EditBox, [this](const QString &id) { emit keyCommand(id); })) return;
     if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) return; // a line breaks with \N, not Enter
     QPlainTextEdit::keyPressEvent(e);
     // tag autocomplete after a backslash
@@ -1421,7 +1421,7 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     connect(m_text, &QPlainTextEdit::selectionChanged, this, &EditBox::updateTextInfo);
     connect(m_text, &QPlainTextEdit::textChanged, this, &EditBox::updateTextInfo);
     for (auto *e : {m_text, m_original})
-        connect(e, &SubsTextEdit::keyCommand, this, [this, e](const char *id) { runCommand(id, e); });
+        connect(e, &SubsTextEdit::keyCommand, this, [this, e](const QString &id) { runCommand(id, e); });
     for (auto *e : {m_text, m_original})
         connect(e, &SubsTextEdit::splitRequested, this, [this, e](qint64 at) {
             // at the video frame, as Aegisub: the frame shown, kept within the line, ends the first part

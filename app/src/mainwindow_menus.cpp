@@ -60,15 +60,10 @@ QMenu *MainWindow::subMenu(QMenu *parent, const QString &title) {
 // a panel's own keys, which work while it has the keyboard (Kainote's audio and video hotkeys):
 // listed in the hotkey editor under their menu's name, where they take other keys; the menu
 // itself is not on the bar, as in Kainote
-void MainWindow::addPanelKeys(QMenu *m, std::span<const PanelKey> keys, const char *context,
+void MainWindow::addPanelKeys(QMenu *m, std::span<const PanelKey> keys, KeyContext context, const char *names,
                               const std::function<void(const char *)> &run) {
-    for (const auto &k : keys) {
-        auto *a = add(k.id, QCoreApplication::translate(context, k.name), QKeySequence(k.key), m,
-                      [=] { run(k.id); });
-        a->setShortcutContext(Qt::WidgetShortcut); // not the window's: G and the arrows are typed elsewhere
-        removeAction(a);
-        a->setProperty("context", context); // the hotkey editor's conflicts are within one panel
-    }
+    for (const auto &k : keys)
+        add(k.id, QCoreApplication::translate(names, k.name), QKeySequence(k.key), m, [=] { run(k.id); }, context);
 }
 
 void MainWindow::buildAudioMenu(Menus &menus) {
@@ -102,7 +97,7 @@ void MainWindow::buildAudioMenu(Menus &menus) {
     };
     markDisplay();
     connect(audio, &QMenu::aboutToShow, this, markDisplay);
-    addPanelKeys(subMenu(audio, tr("Timing keys")), AudioBox::keys(), "AudioBox",
+    addPanelKeys(subMenu(audio, tr("Timing keys")), AudioBox::keys(), KeyContext::Audio, "AudioBox",
               [=](const char *id) { tab()->audio()->runCommand(id); });
     // Aegisub's app/toggle/global_hotkeys
     auto *medusa = add("medusaMode", tr("Timing keys anywhere (Medusa mode)"), {}, audio, {});

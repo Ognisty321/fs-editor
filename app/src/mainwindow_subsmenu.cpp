@@ -184,7 +184,8 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
         }
         if (tab()->s().row_count()) (new StylingAssistant(this, tab()))->show();
     });
-    addPanelKeys(subMenu(subs, tr("Styling assistant keys")), StylingAssistant::keys(), "StylingAssistant",
+    addPanelKeys(subMenu(subs, tr("Styling assistant keys")), StylingAssistant::keys(), KeyContext::StylingAssistant,
+                 "StylingAssistant",
               [=, this](const char *id) {
                   if (auto *d = findChild<StylingAssistant *>()) d->runCommand(id);
               });
@@ -197,7 +198,8 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
         auto *d = new TranslationAssistant(this, tab());
         if (d->start()) d->show();
     });
-    addPanelKeys(subMenu(subs, tr("Translation assistant keys")), TranslationAssistant::keys(), "TranslationAssistant",
+    addPanelKeys(subMenu(subs, tr("Translation assistant keys")), TranslationAssistant::keys(), KeyContext::TranslationAssistant,
+                 "TranslationAssistant",
               [=, this](const char *id) {
                   if (auto *d = findChild<TranslationAssistant *>()) d->runCommand(id);
               });

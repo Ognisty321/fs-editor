@@ -340,7 +340,7 @@ void MainWindow::buildVideoMenu(Menus &menus) {
         add(QString("zoom%1").arg(p), tr("Zoom %1%").arg(p), {}, video, [=] { tab()->video()->view()->zoomScale(p / 100.0); });
     add("focusSeek", tr("Focus the video slider"), QKeySequence("Ctrl+Space"), video,
         [=] { tab()->video()->focusSeek(); });
-    addPanelKeys(subMenu(video, tr("Video keys")), VideoBox::keys(), "VideoBox",
+    addPanelKeys(subMenu(video, tr("Video keys")), VideoBox::keys(), KeyContext::Video, "VideoBox",
               [=](const char *id) { tab()->video()->runCommand(id); });
     auto *detach = add("detachVideo", tr("Detach video"), {}, video, [=] {
         tab()->video()->setDetached(!tab()->video()->detached());

@@ -506,18 +506,14 @@ TabPanel *MainWindow::newTab() {
 }
 
 QAction *MainWindow::add(const QString &id, const QString &text, const QKeySequence &key, QMenu *menu,
-                         std::function<void()> fn) {
+                         std::function<void()> fn, KeyContext context) {
     auto *a = new QAction(text, this);
     a->setObjectName(id);
     if (auto it = kIcons.constFind(id); it != kIcons.cend()) a->setIcon(icon(it->first, it->second));
     a->setProperty("defaultKey", key);
-    // any number of keys per command, as Aegisub binds them; "" when all were taken off
-    QList<QKeySequence> keys;
-    for (const QString &k : QSettings().value("hotkeys/" + id, key.toString()).toStringList())
-        if (!k.isEmpty()) keys << QKeySequence(k);
-    a->setShortcuts(keys);
+    a->setProperty("context", int(context));
     a->setShortcutContext(Qt::ApplicationShortcut);
-    showHotkey(a);
+    loadBindings(a);
     if (fn) connect(a, &QAction::triggered, this, [fn = std::move(fn)] { fn(); });
     if (menu) menu->addAction(a);
     addAction(a); // shortcuts work while the menu is closed

@@ -14,6 +14,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QComboBox>
 #include <QDialog>
 #include <QDir>
 #include <QDropEvent>
@@ -511,6 +512,53 @@ int main(int argc, char **argv) {
                     send(QEvent::MouseButtonRelease, at(last), Qt::NoButton);
                 }
             });
+    // FSED_SMOKE_KEYS="video:K;edit:Ctrl+B" presses each key with that panel in focus (video, audio,
+    // grid, edit: the line's text, field: its first field one types in, slider: the video's, dialog:
+    // the text field of the open dialog, as an assistant's), by the
+    // way a real key goes: the panel is asked first, then the window's shortcuts, then the key is the
+    // panel's. After each it notes the line, how many there are and the end of the line's text.
+    if (const QString keys = qEnvironmentVariable("FSED_SMOKE_KEYS"); !keys.isEmpty())
+        QTimer::singleShot(std::max(800, qEnvironmentVariableIntValue("FSED_SMOKE_MS") * 4 / 5), &w, [&w, keys] {
+            for (const QString &entry : keys.split(';', Qt::SkipEmptyParts)) {
+                auto *tab = w.current();
+                const QString where = entry.section(':', 0, 0);
+                QWidget *on = nullptr;
+                if (where == "video") on = tab->video()->view();
+                else if (where == "slider") on = tab->video()->findChild<QSlider *>(QString(), Qt::FindDirectChildrenOnly);
+                else if (where == "audio") on = tab->audio()->findChild<AudioView *>();
+                else if (where == "grid") on = tab->grid();
+                else if (where == "edit") on = tab->edit()->findChild<SubsTextEdit *>({}, Qt::FindDirectChildrenOnly);
+                else if (where == "field") {
+                    for (auto *box : tab->edit()->findChildren<QComboBox *>())
+                        if (!on && box->isEditable()) on = box;
+                } else if (auto *top = where == "dialog" ? smokeDialog(w) : nullptr) {
+                    on = top->findChild<SubsTextEdit *>();
+                    if (!on) on = top->findChild<QLineEdit *>();
+                }
+                const QKeySequence seq(entry.section(':', 1));
+                if (!on || seq.isEmpty()) continue;
+                on->setFocus();
+                if (auto *line = qobject_cast<SubsTextEdit *>(on)) line->moveCursor(QTextCursor::End);
+                const QKeyCombination k = seq[0];
+                const auto mods = k.keyboardModifiers();
+                QString typed;
+                if (!(mods & (Qt::ControlModifier | Qt::AltModifier)) && k.key() < Qt::Key_Escape) typed = QChar(ushort(k.key()));
+                if (!(mods & Qt::ShiftModifier)) typed = typed.toLower();
+                QKeyEvent ask(QEvent::ShortcutOverride, k.key(), mods, typed);
+                ask.ignore();
+                QApplication::sendEvent(on, &ask);
+                if (ask.isAccepted() || !w.runHotkey(&ask, KeyContext::Everywhere)) {
+                    QKeyEvent press(QEvent::KeyPress, k.key(), mods, typed);
+                    QApplication::sendEvent(on, &press);
+                }
+                const int row = w.current()->active();
+                const QString text = row < 0 ? QString() : fs::q(w.current()->s().row(size_t(row)).text);
+                const auto *box = qobject_cast<QComboBox *>(on);
+                std::fprintf(stderr, "key %s: line %d of %d, text %s, field %s\n", qPrintable(entry), row + 1,
+                             int(w.current()->s().row_count()), qPrintable(text.right(12)),
+                             box ? qPrintable(box->currentText()) : "-");
+            }
+        });
     // FSED_SMOKE_ACTION runs a menu command by id ("a;b" one after the other); a modal dialog
     // it opens is grabbed instead. A number among them ("a;500;b") waits so many ms, for what the
     // command before does with the window painted in between.

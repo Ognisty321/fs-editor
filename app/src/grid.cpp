@@ -779,6 +779,8 @@ void Grid::selectMoved(const std::vector<size_t> &moved) {
 }
 
 void Grid::keyPressEvent(QKeyEvent *e) {
+    const auto *main = m_tab->main();
+    if (main->runHotkey(e, KeyContext::Grid)) return;
     const QScopedValueRollback byHand(m_byHand, true);
     if (m_vis.empty()) return;
     auto pos = std::find(m_vis.begin(), m_vis.end(), size_t(std::max(0, m_tab->active())));
@@ -802,12 +804,12 @@ void Grid::keyPressEvent(QKeyEvent *e) {
         if (e->matches(QKeySequence::Copy)) return copy();
         if (e->matches(QKeySequence::Cut)) return cut();
         if (e->matches(QKeySequence::Paste)) return paste();
-        // the audio's keys the grid has no use for work here too, as Aegisub's do
-        if (m_tab->audio()->hasAudio())
-            if (const char *id = m_tab->main()->panelCommand(e, AudioBox::keys())) {
-                m_byHand = false; // a jump like the audio's own
-                return m_tab->audio()->runCommand(id);
-            }
+        // the audio's keys that neither the grid nor the window has a use for work here too, as Aegisub's do
+        m_byHand = false; // a jump like the audio's own
+        if (main->runHotkey(e, KeyContext::Everywhere)) return;
+        if (m_tab->audio()->hasAudio() &&
+            main->runHotkey(e, KeyContext::Audio, [this](const QString &id) { m_tab->audio()->runCommand(id); }))
+            return;
         QAbstractScrollArea::keyPressEvent(e);
         return;
     }

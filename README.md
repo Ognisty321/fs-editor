@@ -56,7 +56,7 @@ Unpack it anywhere and run `bin\fsed.exe` (Windows) or `bin/fsed` (Linux). There
 - **Automation.** Aegisub Automation 4 scripts in Lua and MoonScript, running on LuaJIT.
 - **Everyday tools.** Style manager, font collector (including MKV attachments), attachments, Hunspell spell checking with thesaurus, find and replace, line selection, comparing two tabs, history, autosave and sessions.
 - **Tabs.** Each file has its own document, video, audio and undo history; two tabs can be shown side by side.
-- **Customisable.** English and Polish UI, colour themes, a hotkey editor and file associations.
+- **Customisable.** English and Polish UI, colour themes, file associations and a hotkey editor: any menu command, macro or visual tool takes any number of keys, each working everywhere or only while the video, the audio, the grid or the edit box has the focus, so one key can do different things in different panels.
 
 ## Usage
 
@@ -261,6 +261,7 @@ The GUI reads environment variables that let it be tested without user input. Sm
 | `FSED_SMOKE_CLICK=text` | clicks the button with this label in the open dialog |
 | `FSED_SMOKE_CLICK_MS` | when that click happens, in ms (default five sixths of `FSED_SMOKE_MS`): set it early to answer a question a file asks while it opens |
 | `FSED_SMOKE_TIME=0:00:10.05` | types that over the line's start time key by key and notes the time the line has then; needs `FSED_SMOKE_ROW` |
+| `FSED_SMOKE_KEYS="video:K;edit:Ctrl+B"` | presses each key with that panel in focus (`video`, `slider`, `audio`, `grid`, `edit`, `field` for a field of the edit box, or `dialog` for the text field of an open assistant) and notes the active line, the number of lines and the end of the line's text after each; bind keys for it with e.g. `hotkeys/duplicate=Ctrl+D\|Audio:K` in `FSED_SMOKE_SET` |
 | `FSED_SMOKE_EDITDBL=N` | double-clicks character N (0-based) of the line text in the edit box; needs `FSED_SMOKE_ROW` |
 | `FSED_SMOKE_DROP=file` | drops a file on the edit box |
 | `FSED_SMOKE_SET="key=value;..."` | sets options before start, e.g. `main/language=en` or `spell/lang=pl_PL`; `video/planes=false` converts frames on the CPU instead of in the shader |

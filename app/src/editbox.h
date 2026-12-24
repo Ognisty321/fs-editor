@@ -95,7 +95,7 @@ public:
         if (on != m_templateLine) m_templateLine = on, m_highlighter->rehighlight();
     }
 signals:
-    void keyCommand(const char *id); // one of EditBox::keys()
+    void keyCommand(const QString &id); // one of EditBox::keys()
     void splitRequested(qint64 atMs); // -1 estimate, -2 keep both times, else at that time
     void revertRequested();
     void insertOriginalRequested();

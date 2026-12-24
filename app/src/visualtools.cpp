@@ -2065,8 +2065,8 @@ bool VisualTools::key(QKeyEvent *e) {
     if (m_tool == AllTags && shown() && !m_hydra.empty() && (htag().tag == "fad" || htag().tag == "t")) {
         // the edit box's keys for the video time's distance from the start or to the end (Kainote):
         // the fade's in and out, or the transform's start and end
-        const char *id = m_box->tab()->main()->panelCommand(e, EditBox::keys());
-        const bool start = id && qstrcmp(id, "editStartDiff") == 0, end = id && qstrcmp(id, "editEndDiff") == 0;
+        const QAction *a = m_box->tab()->main()->hotkey(e, KeyContext::EditBox);
+        const bool start = a && a->objectName() == "editStartDiff", end = a && a->objectName() == "editEndDiff";
         if (start || end) {
             const fsb::Row r = m_box->tab()->s().row(size_t(m_box->tab()->active()));
             const qint64 t = m_box->time();

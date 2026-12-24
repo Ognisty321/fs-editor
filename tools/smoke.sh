@@ -71,6 +71,24 @@ if run time FSED_SMOKE_ROW=1 FSED_SMOKE_TIME=0:00:10.05 -- "$subs"; then
     grep -q "^start: 0:00:10.05, shown: 0:00:10.05" "$out/time.log" || fail "time: $(grep '^start:' "$out/time.log")"
 fi
 
+# one key, a command of its own in each panel, before the one it has everywhere; a letter typed in
+# the line's text or in a field stays a letter, whatever it is bound to elsewhere
+if run keys FSED_SMOKE_ROW=3 FSED_SMOKE_SET="hotkeys/nextLine=Ctrl+Down|Video:K;hotkeys/duplicate=Ctrl+D|Audio:K;hotkeys/prevLine=Ctrl+Up|K;hotkeys/deleteLines=Shift+Del|Subtitle Edit Box:Ctrl+K" \
+    FSED_SMOKE_KEYS="video:K;audio:K;grid:K;edit:K;field:K;edit:Ctrl+K;field:Ctrl+K" -- "$subs"; then
+    expect() { # <entry> <what its line says>
+        grep "^key $1:" "$out/keys.log" | grep -q -- "$2" || fail "keys: $1: $(grep "^key $1:" "$out/keys.log")"
+    }
+    lines=$(sed -n 's/^key video:K: line [0-9]* of \([0-9]*\),.*/\1/p' "$out/keys.log" | tr -d '\r')
+    lines=${lines:-0}
+    expect video:K "line 5 of $lines,"           # the next line
+    expect audio:K "line 6 of $((lines + 1)),"   # a copy of the line, which is the active one then
+    expect grid:K "line 5 of $((lines + 1)),"    # no key of the grid's: the one everywhere, a line back
+    expect edit:K "line 5 of $((lines + 1)), text .*k,"
+    expect field:K "line 5 of $((lines + 1)),.* field .*k"
+    expect edit:Ctrl+K "of $lines,"              # deletes the line, also from a field of the edit box
+    expect field:Ctrl+K "of $((lines - 1)),"
+fi
+
 # each window a menu command opens
 for id in styleManager properties fontCollector findReplace selectLines settings hotkeys resample attachments \
     spellChecker shiftTimes history automationManager kanjiTimer stylingAssistant translationAssistant; do

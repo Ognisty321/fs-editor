@@ -189,6 +189,6 @@ void MainWindow::buildEditMenu(Menus &menus) {
     add("prevTab", tr("Previous tab"), QKeySequence("Ctrl+PgUp"), nullptr,
         [this] { m_tabs->setCurrentIndex((m_tabs->currentIndex() + m_tabs->count() - 1) % m_tabs->count()); });
 
-    addPanelKeys(subMenu(edit, tr("Edit box keys")), EditBox::keys(), "EditBox",
+    addPanelKeys(subMenu(edit, tr("Edit box keys")), EditBox::keys(), KeyContext::EditBox, "EditBox",
               [=](const char *id) { tab()->edit()->runCommand(id); });
 }

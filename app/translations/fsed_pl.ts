@@ -3506,6 +3506,38 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
         <translation>%1 nie pomieści wszystkiego, co jest w tych napisach: style, tagi, komentarze lub załączniki przepadną. Konwertować mimo to?</translation>
     </message>
     <message>
+        <source>Everywhere</source>
+        <translation>Wszędzie</translation>
+    </message>
+    <message>
+        <source>Video</source>
+        <translation>Wideo</translation>
+    </message>
+    <message>
+        <source>Audio</source>
+        <translation>Audio</translation>
+    </message>
+    <message>
+        <source>Grid</source>
+        <translation>Siatka</translation>
+    </message>
+    <message>
+        <source>Edit box</source>
+        <translation>Pole edycji</translation>
+    </message>
+    <message>
+        <source>%1: %2 runs &quot;%3&quot;</source>
+        <translation>%1: %2 uruchamia „%3”</translation>
+    </message>
+    <message>
+        <source>The same key in other places:</source>
+        <translation>Ten sam klawisz w innych miejscach:</translation>
+    </message>
+    <message>
+        <source>Where the key works: everywhere, or only while that panel has the keyboard</source>
+        <translation>Gdzie działa klawisz: wszędzie albo tylko wtedy, gdy ten panel jest aktywny</translation>
+    </message>
+    <message>
         <source>Hotkey for &quot;%1&quot;</source>
         <translation>Skrót klawiszowy dla „%1”</translation>
     </message>

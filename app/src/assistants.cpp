@@ -67,10 +67,7 @@ TranslationAssistant::TranslationAssistant(MainWindow *main, TabPanel *tab) : QD
     m_preview->setChecked(QSettings().value("translation/preview", true).toBool());
     connect(m_preview, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("translation/preview", on); });
     // the keys as bound now, with the window's Delete lines (Aegisub lists its edit/line/delete)
-    const auto keyOf = [main](const char *id) {
-        const QAction *a = main->action(id);
-        return a ? QKeySequence::listToString(a->shortcuts(), QKeySequence::NativeText) : QString();
-    };
+    const auto keyOf = [main](const char *id) { return main->keysIn(id, KeyContext::TranslationAssistant); };
     for (const auto &k : kTranslationKeys)
         kv->addRow(QCoreApplication::translate("TranslationAssistant", k.name), new QLabel(keyOf(k.id), keysBox));
     kv->addRow(tr("Delete line"), new QLabel(keyOf("deleteLines"), keysBox));
@@ -232,15 +229,15 @@ void TranslationAssistant::runCommand(const QString &id) {
 bool TranslationAssistant::eventFilter(QObject *o, QEvent *e) {
     if (o == m_translation && (e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride)) {
         auto *ke = static_cast<QKeyEvent *>(e);
-        const char *id = m_main->panelCommand(ke, keys());
+        const bool bound = m_main->hotkey(ke, KeyContext::TranslationAssistant);
         // Shift+Enter breaks the line, as \N when committed (Aegisub)
-        const bool lineBreak = !id && (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) &&
+        const bool lineBreak = !bound && (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) &&
                                (ke->modifiers() & Qt::ShiftModifier);
-        if (id || lineBreak) {
+        if (bound || lineBreak) {
             e->accept();
             if (e->type() == QEvent::KeyPress) {
-                if (id) runCommand(id);
-                else m_translation->insertPlainText("\\N");
+                if (lineBreak) m_translation->insertPlainText("\\N");
+                else m_main->runHotkey(ke, KeyContext::TranslationAssistant, [this](const QString &id) { runCommand(id); });
             }
             return true;
         }
@@ -283,11 +280,9 @@ StylingAssistant::StylingAssistant(MainWindow *main, TabPanel *tab) : QDialog(ma
     // Aegisub's Keys box: the keys as bound now
     auto *keysBox = new QGroupBox(tr("Keys"), this);
     auto *kv = new QFormLayout(keysBox);
-    for (const auto &k : kStylingKeys) {
-        const QAction *a = main->action(k.id);
+    for (const auto &k : kStylingKeys)
         kv->addRow(QCoreApplication::translate("StylingAssistant", k.name),
-                   new QLabel(a ? QKeySequence::listToString(a->shortcuts(), QKeySequence::NativeText) : QString(), keysBox));
-    }
+                   new QLabel(main->keysIn(k.id, KeyContext::StylingAssistant), keysBox));
     kv->addRow(tr("Click on list"), new QLabel(tr("Select style"), keysBox));
     kv->addRow(m_seek);
     g->addWidget(new QLabel(tr("Current line"), this), 0, 0, 1, 2);
@@ -359,9 +354,11 @@ void StylingAssistant::runCommand(const QString &id) {
 
 bool StylingAssistant::eventFilter(QObject *o, QEvent *e) {
     if (o == m_name && (e->type() == QEvent::KeyPress || e->type() == QEvent::ShortcutOverride)) {
-        if (const char *id = m_main->panelCommand(static_cast<QKeyEvent *>(e), keys())) {
+        const auto *ke = static_cast<QKeyEvent *>(e);
+        if (m_main->hotkey(ke, KeyContext::StylingAssistant)) {
             e->accept();
-            if (e->type() == QEvent::KeyPress) runCommand(id);
+            if (e->type() == QEvent::KeyPress)
+                m_main->runHotkey(ke, KeyContext::StylingAssistant, [this](const QString &id) { runCommand(id); });
             return true;
         }
     }

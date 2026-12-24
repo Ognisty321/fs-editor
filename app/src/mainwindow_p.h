@@ -36,5 +36,3 @@ inline const QColor kAmber(0xf0b429), kBlue(0x4aa3ff), kGreen(0x4cc38a), kRed(0x
 bool untouched(TabPanel *tab);
 // the command's own name: a menu text may say more (Undo's step); a macro's is kept apart
 QString commandName(const QAction *a);
-// the command's keys in its tooltip
-void showHotkey(QAction *a);

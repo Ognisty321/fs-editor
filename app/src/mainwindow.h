@@ -6,11 +6,15 @@
 
 #include "bridge.h"
 
+#include <QKeySequence>
+#include <QList>
 #include <QMainWindow>
 #include <QPointer>
 #include <QMap>
 #include <QSet>
+#include <functional>
 #include <span>
+#include <vector>
 
 class TabPanel;
 class QFileSystemWatcher;
@@ -27,6 +31,16 @@ class QKeyEvent;
 // and they run while that panel has the keyboard
 struct PanelKey {
     const char *id, *name, *key; // name: translated in the panel's own context
+};
+
+// Where a key runs its command, as Aegisub's hotkey contexts: everywhere (its "Default"), or only
+// while that panel has the keyboard. A key of the panel comes before the same key everywhere.
+enum class KeyContext { Everywhere, Video, Audio, Grid, EditBox, StylingAssistant, TranslationAssistant };
+
+struct KeyBinding {
+    KeyContext context;
+    QKeySequence key;
+    bool operator==(const KeyBinding &) const = default;
 };
 
 class MainWindow : public QMainWindow {
@@ -55,9 +69,14 @@ public:
     bool autosaveTabs(bool wait = true);
 
     QAction *action(const QString &id) const { return m_actions.value(id); }
-    // The panel command the key is bound to, nullptr if none: a numpad key's own first ("Num+4"),
-    // else the same key of the main keyboard; the numpad's Enter is Enter
-    const char *panelCommand(const QKeyEvent *e, std::span<const PanelKey> keys) const;
+    // The command the key is bound to in that context itself, nullptr if none: a numpad key's own
+    // first ("Num+4"), else the same key of the main keyboard; the numpad's Enter is Enter
+    QAction *hotkey(const QKeyEvent *e, KeyContext context) const;
+    // Runs that command, false if there is none; one of the panel's own keys goes to `own` by its
+    // id, for the panel that has the keyboard to run it
+    bool runHotkey(const QKeyEvent *e, KeyContext context, const std::function<void(const QString &)> &own = {}) const;
+    // the command's keys that work in that context, its own there first (Aegisub's get_hotkey_strs)
+    QString keysIn(const QString &id, KeyContext context) const;
     QMenu *recentMenu(const QString &kind);
     void addRecent(const QString &kind, const QString &path);
 
@@ -79,8 +98,9 @@ protected:
     void dropEvent(QDropEvent *) override;
 
 private:
+    // context: where the default key works, and a saved key that names no context
     QAction *add(const QString &id, const QString &text, const QKeySequence &key, QMenu *menu,
-                 std::function<void()> fn);
+                 std::function<void()> fn, KeyContext context = KeyContext::Everywhere);
     // the menu bar: its menus one after another in the bar's order, each by its own builder
     // (mainwindow_menus.cpp and the files beside it), then laid out as Kainote has them
     struct Menus;
@@ -96,7 +116,7 @@ private:
     void layOutMenus(const Menus &menus);
     QMenu *barMenu(const QString &title); // a menu of the bar, its commands validated as it opens
     QMenu *subMenu(QMenu *parent, const QString &title);
-    void addPanelKeys(QMenu *m, std::span<const PanelKey> keys, const char *context,
+    void addPanelKeys(QMenu *m, std::span<const PanelKey> keys, KeyContext context, const char *names,
                       const std::function<void(const char *)> &run);
     void buildToolbar();
     void buildStatusBar();
@@ -105,8 +125,14 @@ private:
     void startAutoload();
     void ensureAutoload();
     void watchScripts();
+    // a command's keys: those everywhere are the action's shortcuts, those of a panel in m_panelKeys
+    QList<KeyBinding> bindings(const QAction *a) const;
+    void setBindings(QAction *a, const QList<KeyBinding> &keys);
+    void loadBindings(QAction *a); // the saved ones, else the default
+    QString keysText(const QAction *a) const; // "Ctrl+D, Audio: K"
+    void showHotkey(QAction *a) const; // the command's keys in its tooltip
     void assignHotkey(QAction *a);
-    bool setHotkey(QAction *a, const QList<QKeySequence> &keys);
+    bool setHotkey(QPointer<QAction> a, const QList<KeyBinding> &keys);
     void editHotkeys();
     bool closeTab(int index);
     bool busy() const; // under a dialog or a running script, which hold rows of the tab as it is
@@ -145,6 +171,10 @@ private:
     QMenu *m_automationMenu = nullptr;
     QFileSystemWatcher *m_scriptWatch = nullptr;
     QMap<QString, QAction *> m_actions;
+    struct PanelBinding : KeyBinding {
+        QPointer<QAction> action; // a script read again takes its macros' actions away
+    };
+    std::vector<PanelBinding> m_panelKeys; // the keys bound in a panel only
     bool m_openingPairs = false; // openFiles pairs the files itself: no same-named file offered
     int m_scriptsRunning = 0;    // runScript calls under way
     QSet<QString> m_autosaving;  // the files workers are writing
