@@ -29,10 +29,10 @@ Aegisub's logic and Automation 4 scripts, Kainote's layout and workflow.
 
 Get the ZIP for your system, unpack it anywhere and run the program:
 
-| System | Version 0.1.6 | Size | Run |
+| System | Version 0.1.7 | Size | Run |
 |---|---|---|---|
-| Windows 10/11, 64-bit | [FS-Editor-0.1.6-windows-x64.zip](https://github.com/Ognisty321/fs-editor/releases/download/v0.1.6/FS-Editor-0.1.6-windows-x64.zip) | 37 MB | `bin\fsed.exe` |
-| Linux x86-64, Ubuntu 22.04 or newer | [FS-Editor-0.1.6-linux-x64.zip](https://github.com/Ognisty321/fs-editor/releases/download/v0.1.6/FS-Editor-0.1.6-linux-x64.zip) | 79 MB | `bin/fsed` |
+| Windows 10/11, 64-bit | [FS-Editor-0.1.7-windows-x64.zip](https://github.com/Ognisty321/fs-editor/releases/download/v0.1.7/FS-Editor-0.1.7-windows-x64.zip) | 37 MB | `bin\fsed.exe` |
+| Linux x86-64, Ubuntu 22.04 or newer | [FS-Editor-0.1.7-linux-x64.zip](https://github.com/Ognisty321/fs-editor/releases/download/v0.1.7/FS-Editor-0.1.7-linux-x64.zip) | 80 MB | `bin/fsed` |
 
 What changed is in the [release notes](https://github.com/Ognisty321/fs-editor/releases/latest).
 
