@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Troubleshooting
+    url: https://github.com/Ognisty321/fs-editor/blob/main/docs/GUIDE.md#troubleshooting
+    about: Wrong letters, missing macros, scripts that do not open and other known cases
+  - name: Shortcuts
+    url: https://github.com/Ognisty321/fs-editor/blob/main/docs/SHORTCUTS.md
+    about: The default keys, and how to change them

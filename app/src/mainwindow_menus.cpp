@@ -240,8 +240,11 @@ void MainWindow::buildViewMenu(Menus &menus) {
 
 void MainWindow::buildHelpMenu() {
     auto *help = barMenu(tr("&Help"));
-    add("help", tr("Help"), QKeySequence("F1"), help, [] {
-        QDesktopServices::openUrl(QUrl::fromLocalFile(QCoreApplication::applicationDirPath() + "/README.md"));
+    // the user guide on the project's page, as Aegisub opens its manual
+    add("help", tr("Help"), QKeySequence("F1"), help, [this] {
+        const QString guide = "https://github.com/Ognisty321/fs-editor/blob/main/docs/GUIDE.md";
+        if (!QDesktopServices::openUrl(QUrl(guide)))
+            QMessageBox::warning(this, tr("Help"), tr("The user guide could not be opened. It is here:\n%1").arg(guide));
     });
     // Aegisub's and Kainote's check for a newer version, here against the project's releases
     add("checkUpdates", tr("Check for updates"), {}, help, [this] { updates::check(this, true); });

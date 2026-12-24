@@ -29,7 +29,7 @@ endif()
 # CI passes D:\a\... ; backslashes would end up as escapes in cmake_install.cmake
 file(TO_CMAKE_PATH "${FS_DEPS_DIR}" FS_DEPS_DIR)
 if(NOT FS_DEPS_DIR)
-    message(FATAL_ERROR "Set FS_DEPS_DIR to the tools/deps prefix (see README)")
+    message(FATAL_ERROR "Set FS_DEPS_DIR to the tools/deps prefix (see docs/BUILDING.md)")
 endif()
 
 qt_add_executable(fsed WIN32 MACOSX_BUNDLE

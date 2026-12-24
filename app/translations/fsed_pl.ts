@@ -3330,6 +3330,12 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
         <translation>Pomoc</translation>
     </message>
     <message>
+        <source>The user guide could not be opened. It is here:
+%1</source>
+        <translation>Nie udało się otworzyć poradnika. Znajdziesz go tutaj:
+%1</translation>
+    </message>
+    <message>
         <source>Check for updates</source>
         <translation>Sprawdź aktualizacje</translation>
     </message>

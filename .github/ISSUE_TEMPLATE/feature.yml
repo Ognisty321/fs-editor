@@ -1,0 +1,16 @@
+name: Feature request
+description: Something is missing or could work better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The task matters more than a ready solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: If Aegisub, Kainote or another program has it, name it and say where to find it there.

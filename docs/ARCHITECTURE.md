@@ -15,7 +15,7 @@ FS Editor is a cross-platform ASS/SSA subtitle editor for Windows and Linux; the
 1. **The core knows nothing about the GUI.** All editing logic (line operations, time shifting, filtering, undo) lives in Rust and is testable from the CLI and from tests. The GUI only displays state and sends commands.
 2. **Losslessness.** Opening a file and saving it unchanged produces identical bytes: the BOM, line endings, `;` comments, unknown sections, `[Fonts]`/`[Graphics]`, `[Aegisub Project Garbage]`, `[Aegisub Extradata]`, the order of keys and of `Format:` fields, and whitespace are all preserved. A line nobody touched is written from its original text. A new file is written with LF line endings on every platform, as Aegisub 3.5.1 writes; a file that was read keeps the ending it has, in the simple formats (SRT, WebVTT, MicroDVD, MPL2, TMPlayer, TTXT) and in what it is converted or exported to as well.
 3. **Time is an integer.** Time is an `i64` in milliseconds; ASS stores centiseconds. VFR video is handled through a table of frame timestamps with Aegisub semantics (`frame_at_time`, `time_at_frame` with Start/End/Exact modes).
-4. **FFI boundaries are narrow.** `cxx` exports a few opaque types (`Project`, `Document`, `AudioEngine`, `VideoSource`, `Automation`) and plain DTO structs, not the whole model.
+4. **FFI boundaries are narrow.** `cxx` exports a few opaque types (`Session`, `Video`, `Audio`, `Renderer`, `Automation` and a few more) and plain DTO structs, not the whole model.
 5. **Dependencies are pinned.** Rust uses `Cargo.lock` (committed), C++ uses `vcpkg.json` with the registry baseline and overlay ports in `vcpkg-configuration.json`, and the Qt version used for releases is pinned in `.github/workflows/ci.yml` (`app/CMakeLists.txt` requires at least 6.8).
 
 ## 2. Repository layout
@@ -28,9 +28,12 @@ fs-editor/
 ├─ LICENSE                    # BSD-3-Clause
 ├─ THIRD_PARTY.md             # licences of dependencies and bundled files (karaskel etc.)
 ├─ docs/
-│  ├─ ARCHITECTURE.md         # this document
+│  ├─ README.md               # index of the documentation
+│  ├─ GUIDE.md, SHORTCUTS.md, FEATURES.md  # for users of the editor
 │  ├─ CLI.md                  # `fsed` manual
-│  ├─ images/                 # README screenshot
+│  ├─ BUILDING.md, TESTING.md # for developers
+│  ├─ ARCHITECTURE.md         # this document
+│  ├─ images/                 # README screenshots
 │  ├─ releases/               # release notes (one file per version), template and release procedure
 │  └─ research/               # notes: Kainote layout, Automation 4, dependency versions
 ├─ crates/
@@ -57,6 +60,7 @@ fs-editor/
 │        │  ├─ translation.rs # translation mode
 │        │  ├─ overrides.rs   # tags written by visual tools, "all tags" and Hydra
 │        │  ├─ karaoke.rs     # karaoke bar syllables
+│        │  ├─ bench.rs       # how long operations take on a real script (ignored tests)
 │        │  └─ fixtures.rs    # script and session the module tests start from
 │        ├─ automation.rs     # running Lua scripts on a session, export through filters
 │        ├─ media.rs          # video, audio and subtitle renderer for the window
@@ -68,7 +72,7 @@ fs-editor/
 ├─ app/                       # Qt 6 Widgets GUI (C++23, CMake + Corrosion)
 │  ├─ CMakeLists.txt, CMakePresets.json
 │  ├─ src/
-│  │  ├─ main.cpp             # startup, smoke test (FSED_SMOKE*), crash report on Windows
+│  │  ├─ main.cpp             # startup, smoke test (FSED_SMOKE*), crash report
 │  │  ├─ bridge.h             # Qt ↔ cxx conversions (QString ↔ rust::Str/String)
 │  │  ├─ mainwindow.h         # MainWindow: the only window header the rest of the program sees; the class spans several translation units:
 │  │  ├─ mainwindow.cpp       #   window, tabs at the bottom, two-tab view and comparison, command registry (add), closing
@@ -82,12 +86,14 @@ fs-editor/
 │  │  ├─ mainwindow_p.h       #   shared by these units only: struct Menus, file extensions, default toolbar, icon tints
 │  │  ├─ tabpanel.*           # one tab = document + video + audio + edit box + grid + timing panel
 │  │  ├─ grid.*               # custom grid (QAbstractScrollArea), filtering, shifting times with the mouse
-│  │  ├─ edit box.*            # line fields, tag buttons, translation mode (2 fields)
+│  │  ├─ editbox.*            # line fields, tag buttons, translation mode (2 fields)
 │  │  ├─ shiftpanel.*         # "Shift times" panel and post-processor
 │  │  ├─ videobox.*           # VideoView (QRhiWidget), decoding thread, zoom, player mode
 │  │  ├─ visualtools.*        # \pos \move \org \clip \iclip \p, scale, rotation
 │  │  ├─ colorpicker.*        # Aegisub's colour dialog: spectrum in 5 modes, RGB/HSL/HSV, ASS/HTML, alpha, recent colours, eyedropper
 │  │  ├─ theme.*              # colour themes: colour roles, Dark/Light, user themes (.ini), window palette
+│  │  ├─ updates.*            # the update check: asks the project page for the newest release
+│  │  ├─ smokemonkey.*        # a smoke test that uses the window at random (FSED_SMOKE_MONKEY)
 │  │  ├─ hydra.*              # tag list of the "all tags" tool (Kainote's Hydra) and its editor
 │  │  ├─ associations.*       # subtitle file type associations (per-user registry on Windows)
 │  │  ├─ icons.*              # SVG icons from resources drawn at the requested size: tinted toolbar icons (icon), program icon (appIcon)
@@ -119,7 +125,7 @@ fs-editor/
 │  ├─ corpus/                 # real .ass/.srt/… files (under licences that allow redistribution)
 │  ├─ corpus-local/           # your own test files (git-ignored)
 │  └─ media/                  # generated test video and audio (tools/gen-test-media.sh)
-├─ tools/                     # deps.ps1/deps.sh (vcpkg media deps), smoke.sh, release-check.sh, gen-test-media.sh, appicon.py, dictionaries.py, vcpkg-ports/, vcpkg-triplets/
+├─ tools/                     # deps.ps1/deps.sh (vcpkg media deps), smoke.sh, release-check.sh, gen-test-media.sh, appicon.py, dictionaries.py, licences.py, check-linux-package.py, vcpkg-ports/, vcpkg-triplets/
 ├─ vcpkg.json                 # ffmpeg, libass, bestsource (overlay port), xxhash
 ├─ vcpkg-configuration.json   # vcpkg registry baseline and overlay ports
 └─ .github/workflows/ci.yml  # tests (Windows, Linux), GUI build, smoke-tested ZIP packages, draft releases from v* tags
@@ -251,7 +257,7 @@ Encoding: UTF-8/UTF-16 with a BOM is detected deterministically; otherwise `char
 
 ## 6. Automation (`fs-automation`)
 
-* `mlua` with the `luajit` and `vendored` features; lpeg is compiled through `cc` and registered as `lpeg`. luabins (C, from the Aegisub subproject) is also compiled through `cc`; `require "luabins"` first shows Aegisub's deprecated-library warning and then returns the real module.
+* `mlua` with the `luajit52` and `vendored` features; lpeg is compiled through `cc` and registered as `lpeg`. luabins (C, from the Aegisub subproject) is also compiled through `cc`; `require "luabins"` first shows Aegisub's deprecated-library warning and then returns the real module.
 * A global `aegisub` table with the full Automation 4 API: `register_macro`, `register_filter`, `progress`, `debug`, `log`, `dialog`, `cancel`, `text_extents`, `frame_from_ms`, `ms_from_frame`, `video_size`, `keyframes`, `decode_path`, `file_name`, `project_properties`, `get_audio_selection`, `set_undo_point`, `gettext`, `lua_automation_version = 4`.
 * The `subtitles` object as userdata indexed 1..n over all lines (info, styles, events, format), `insert`, `append`, `delete`, `deleterange` and `[0]=`. Mapped onto a document undo transaction.
 * Include files from Aegisub (karaskel, utils, unicode, cleantags, `aegisub.re`/`aegisub.unicode`/`aegisub.util` etc.), redistributed under their licences (BSD/ISC) and listed in `THIRD_PARTY.md`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the built editor through its own smoke hooks (FSED_SMOKE*, see the README) and fails when
+# Starts the built editor through its own smoke hooks (FSED_SMOKE*, see docs/TESTING.md) and fails when
 # a window or a dialog does not come up: the checks a build gets that no unit test gives.
 #
 #   tools/smoke.sh <path to fsed> [output folder]

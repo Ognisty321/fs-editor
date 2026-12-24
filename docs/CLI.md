@@ -2,15 +2,19 @@
 
 `fsed` works directly on the FS Editor core: the same document model and the same operations the GUI uses.
 
+The release packages do not include it: [build it](BUILDING.md#1-core-and-cli) with `cargo build --release -p fs-cli`, which gives `target/release/fsed`. The editor's own program is called `fsed` too, so keep the two apart when you put one of them on `PATH`.
+
 ```bash
-cargo run --release -p fs-cli -- <command> [options]
+fsed <command> [options]
 ```
+
+`fsed --help` lists the commands and `fsed <command> --help` the options of one.
 
 ## Common rules
 
 * **Input formats** are detected from the content and the extension: ASS, SSA, SRT, WebVTT, MPL2, MicroDVD, TMP and TTXT (MPEG-4 Timed Text).
 * **Encoding** is detected in this order: BOM, UTF-16 without BOM, UTF-8, and finally chardetng with a hint for Polish, corrected where it takes Windows-1250 for ISO-8859-2 or Western European text (Windows-1252) for Central European. A guess from a few accented letters can still be wrong: `--encoding` settles it.
-* **Load options** are accepted by every command that reads subtitles except `roundtrip`, which always detects format and encoding:
+* **Load options** are accepted by every command that reads subtitles except `roundtrip` and `media frame --subs`, which always detect format and encoding:
   * `--format ass|ssa|srt|mpl2|microdvd|tmp|ttxt|vtt` forces the format;
   * `--encoding` forces the encoding, e.g. `windows-1250`;
   * `--input-fps` gives the frame rate for MicroDVD files without an FPS header; the default is 23.976 (24000/1001), and a note on stderr says when it was used.
@@ -37,12 +41,12 @@ cargo run --release -p fs-cli -- <command> [options]
 | Command | Description |
 |---|---|
 | `info FILE` | Format, encoding, declared FPS, version, PlayRes, title, linked video/audio/keyframes files, sections, translation-mode progress, number of styles, dialogue lines and comments, duration, characters, max CPS, overlaps, missing styles, parser warnings. `--cps N` sets the CPS limit used for the statistics (default 15). |
-| `check FILE…` | Parser warnings, missing styles, end before start, CPS above `--cps` (default 15), and overlaps between lines with the same style and layer, one message for each line that later lines overlap (`#3 and #4 overlap`, or `#3 overlaps #4 and 25 more lines`). Exit code 1 if errors were found. With `--strict`, CPS and overlaps count as errors too. |
+| `check FILE…` | Parser warnings, missing styles, end before start, CPS above `--cps` (default 15), and overlaps between lines with the same style and layer, one message for each line that later lines overlap (`#3 and #4 overlap`, or `#3 overlaps #4 and 25 more lines`). Only end before start is an error, and gives exit code 1. With `--strict`, CPS and overlaps are errors too. Parser warnings and missing styles are always warnings. |
 | `roundtrip FILE…` | Checks that loading and saving gives identical bytes. Only ASS and SSA are checked; other formats are skipped as lossy by design. Exit code 1 on any difference. |
 | `lines FILE` | Table of lines, as in the grid. Takes the same filters as `filter`; `--strip` removes override tags from the displayed text. |
 | `styles FILE` | List of styles. |
 | `fonts FILE` | Font collector as in Aegisub: the faces used by the lines (with `\fn`, `\b`, `\i`, `\r`), the font file, missing glyphs and synthetic bold/italic (`FAUX`). `--dir DIR` searches an extra folder besides the system fonts (repeatable), `--collect DIR` copies the found files there. Exit code 1 when anything is missing. |
-| `convert IN -o OUT` | Conversion. The output format comes from `--to` (same values as `--format`) or from the extension of `OUT`. Options: `--out-encoding` (default UTF-8), `--no-bom`, `--output-fps` (MicroDVD; defaults to the FPS declared by the input, else 23.976). |
+| `convert IN -o OUT` | Conversion. The output format comes from `--to` (same values as `--format`) or from the extension of `OUT`. Options: `--out-encoding` (default UTF-8), `--no-bom` (a BOM is written otherwise), `--output-fps` (MicroDVD; defaults to the FPS declared by the input, else 23.976). |
 | `shift FILE` | Shifts times by `--by TIME` or by `--frames N`; the latter needs `--fps` or `--timecodes`. |
 | `sort FILE` | Sorts by `--by KEY`: `start` (default), `end`, `style`, `actor`, `effect`, `layer` or `text`. |
 | `filter FILE` | Keeps only the matching lines and deletes the rest. |
@@ -88,7 +92,7 @@ Command options that need more detail:
   * a macro only runs when its `validate` returns true;
   * a filter gets the default values from its configuration panel, and macro dialogs are accepted with their default button;
   * `--fps` or `--timecodes` give the script `aegisub.frame_from_ms` and `ms_from_frame`;
-  * `--user DIR` points to the user directory with `automation/{autoload,include}` (default `%APPDATA%\fs-editor`, or `$XDG_CONFIG_HOME/fs-editor`, or `~/.config/fs-editor`), `--data DIR` to the directory with the bundled `automation/` tree (default: next to the executable, or the source tree in development builds);
+  * `--user DIR` points to the user directory with `automation/{autoload,include}` (default `%APPDATA%\fs-editor`, or `$XDG_CONFIG_HOME/fs-editor`, or `~/.config/fs-editor`). It is not the editor's user folder, so macros installed for the editor are found only when you [give that folder](GUIDE.md#where-files-are-kept) here. `--data DIR` points to the directory with the bundled `automation/` tree (default: next to the executable, or the source tree in development builds);
   * a script and the modules it loads are compiled once and kept as LuaJIT bytecode in `auto4cache` (as Aegisub 3.5.1 does), which makes later runs start faster, MoonScript ones above all; a changed file is compiled again. The folder is in `--user DIR` when one is given, else in `%LOCALAPPDATA%\fs-editor`, `$XDG_CACHE_HOME/fs-editor` or `~/.cache/fs-editor`, and can be deleted at any time;
   * `--trace-level 0..5` sets the threshold for `aegisub.debug.out` (default 3); script messages go to stderr;
   * a script cancelled with `aegisub.cancel()` changes nothing and exits with code 1;

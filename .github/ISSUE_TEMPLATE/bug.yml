@@ -1,0 +1,41 @@
+name: Bug report
+description: Something crashes, looks wrong or does not do what it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: If Aegisub or Kainote does it differently, say how.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the attached file
+        2. Select line 5
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Help → About, or the commit if you built it yourself
+      placeholder: 0.1.6
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11, Ubuntu 24.04 with GNOME on Wayland, ...
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Sample file, screenshot, log
+      description: A few lines that show the problem are enough. Put a subtitle file in a ZIP to attach it. For a macro, name the script and its version, and paste what File → Show / Hide log window says.
