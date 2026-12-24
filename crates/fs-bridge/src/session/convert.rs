@@ -292,7 +292,7 @@ mod tests {
         assert!(s.converted());
         s.undo_to(1);
         assert!(!s.converted());
-        let p = std::env::temp_dir().join(format!("fsb-conv-{}.srt", std::process::id()));
+        let p = std::env::temp_dir().join(format!("fsb-converted-{}.srt", std::process::id()));
         s.convert("srt").unwrap();
         s.save(p.to_str().unwrap()).unwrap();
         assert!(!s.converted() && !s.file_info().modified);
