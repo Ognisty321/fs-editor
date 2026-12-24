@@ -24,7 +24,7 @@ body:
     attributes:
       label: Version
       description: Help → About, or the commit if you built it yourself
-      placeholder: 0.1.6
+      placeholder: 0.1.7
     validations:
       required: true
   - type: input

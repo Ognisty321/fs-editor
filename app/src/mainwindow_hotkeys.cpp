@@ -210,6 +210,10 @@ QAction *MainWindow::hotkey(const QKeyEvent *e, KeyContext context) const {
             if (const QKeySequence s(QKeyCombination(mods, k)); !tries.contains(s)) tries << s;
     if (const int plain = unshifted(e); plain && plain != e->key())
         tries << QKeySequence(QKeyCombination(e->modifiers() & ~Qt::KeypadModifier, Qt::Key(plain)));
+    // a sign typed with Shift is bound as the sign alone, as the hotkey dialog's field reads it
+    if (const auto mods = e->modifiers(); (mods & Qt::ShiftModifier) && !(mods & Qt::KeypadModifier) &&
+                                          pressed > Qt::Key_Space && pressed < Qt::Key_Escape && !QChar(ushort(pressed)).isLetterOrNumber())
+        tries << QKeySequence(QKeyCombination(mods & ~Qt::ShiftModifier, pressed));
     for (const auto &s : std::as_const(tries)) {
         // hidden: a macro of another file's script
         if (context == KeyContext::Everywhere) {
