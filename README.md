@@ -27,12 +27,14 @@ Aegisub's logic and Automation 4 scripts, Kainote's layout and workflow.
 
 ## Download
 
-Get the ZIP for your system from the [latest release](https://github.com/Ognisty321/fs-editor/releases/latest), unpack it anywhere and run the program:
+Get the ZIP for your system, unpack it anywhere and run the program:
 
-| System | Package | Run |
-|---|---|---|
-| Windows 10/11, 64-bit | `FS-Editor-<version>-windows-x64.zip` | `bin\fsed.exe` |
-| Linux x86-64, Ubuntu 22.04 or newer | `FS-Editor-<version>-linux-x64.zip` | `bin/fsed` |
+| System | Version 0.1.6 | Size | Run |
+|---|---|---|---|
+| Windows 10/11, 64-bit | [FS-Editor-0.1.6-windows-x64.zip](https://github.com/Ognisty321/fs-editor/releases/download/v0.1.6/FS-Editor-0.1.6-windows-x64.zip) | 37 MB | `bin\fsed.exe` |
+| Linux x86-64, Ubuntu 22.04 or newer | [FS-Editor-0.1.6-linux-x64.zip](https://github.com/Ognisty321/fs-editor/releases/download/v0.1.6/FS-Editor-0.1.6-linux-x64.zip) | 79 MB | `bin/fsed` |
+
+What changed is in the [release notes](https://github.com/Ognisty321/fs-editor/releases/latest).
 
 There is no installer and nothing else to install. Qt, FFmpeg, libass, Aegisub's automation scripts, and Polish and English dictionaries are inside. `SHA256SUMS.txt` in the same release has the checksums.
 
@@ -42,6 +44,8 @@ Then drop a subtitle file and a video on the window. The [first steps](docs/GUID
 > The program does not contact the network on its own unless you turn on the daily update check in the settings. Macros such as DependencyControl may.
 
 ## What it does
+
+<img src="docs/images/demo.webp" alt="Animation: the text LANTERN HILL is dragged onto the station sign while its position tag changes in the edit box, then a song line lights up syllable by syllable as the playhead crosses the spectrogram" width="900">
 
 <table>
 <tr>

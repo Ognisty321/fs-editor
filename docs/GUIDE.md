@@ -45,8 +45,18 @@ The logic is Aegisub's, so timing, tags, visual tools, macros and the export fil
 
 Aegisub's user folder is `%APPDATA%\Aegisub` on Windows, and `~/.config/aegisub` or the older `~/.aegisub` on Linux.
 
-Known differences:
+What Aegisub has and this program does not:
 
+- **VSFilter.** Subtitles are always drawn by libass; there is no choice of another renderer.
+- **Other video decoders.** Video is read by BestSource, or by AviSynth and VapourSynth for their scripts. There is no FFMS2.
+- **Other languages.** The interface is in English and Polish.
+- **Taking over settings.** Aegisub's `config.json` and `hotkey.json` are not read, so options and keys have to be set again.
+- **Several windows.** Files open in tabs of one window, and two tabs can be shown side by side.
+- **A macOS build.**
+
+Other known differences:
+
+- Of what arch1t3cht's builds added to Aegisub, `aegisub.get_frame` is here for scripts, but the perspective tool and line folding are not.
 - `aegisub.re` words some errors differently and has no `\N{name}` or `[[.x.]]`.
 - LPeg is 1.1 and MoonScript 0.7.0, both newer than Aegisub's.
 - A regular expression in find and replace keeps `\1c`, `\3a` and `\N` in the replacement as they are.
