@@ -4,9 +4,11 @@
 #include "mainwindow.h"
 #include "tabpanel.h"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -67,6 +69,7 @@ SpellCheckDialog::SpellCheckDialog(MainWindow *main, TabPanel *tab) : QDialog(ma
     // Aegisub: the word in "Replace with", when the user dictionary has it
     m_remove = button(tr("Remove from dictionary"), [this] {
         spell::removeWord(m_with->text());
+        if (!m_tab || !spell::get()) return (void)findNext(); // which says so and closes
         showWord(m_row, m_start, m_word->text());
         m_remove->setEnabled(false);
     });
@@ -111,14 +114,35 @@ SpellCheckDialog::SpellCheckDialog(MainWindow *main, TabPanel *tab) : QDialog(ma
     connect(m_skipComments, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("spell/skipComments", on); });
     connect(m_skipUpper, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("spell/skipUpper", on); });
 
+    connect(tab, &QObject::destroyed, this, &QDialog::close); // nothing left to check
     m_row = m_startRow = std::max(0, tab->active());
 }
 
 bool SpellCheckDialog::findNext() {
     auto *sp = spell::get();
-    if (!m_tab || !sp) {
-        QMessageBox::information(this, windowTitle(), tr("No dictionary is loaded. Pick one in the settings."));
+    if (!m_tab) {
         close();
+        return false;
+    }
+    if (!QSettings().value("spell/enabled", true).toBool()) {
+        QMessageBox::information(this, windowTitle(),
+                                 tr("Spell checking is turned off. Subtitles > Underline misspelled words turns it on."));
+        close();
+        return false;
+    }
+    if (!sp) {
+        QMessageBox box(QMessageBox::Information, windowTitle(),
+                        tr("No dictionary could be loaded from %1. Put the .aff and .dic files there, or choose another "
+                           "folder in Settings > General.")
+                            .arg(QDir::toNativeSeparators(spell::dir())),
+                        QMessageBox::Close, this);
+        auto *settings = box.addButton(tr("Open settings"), QMessageBox::ActionRole);
+        box.setDefaultButton(settings);
+        box.exec();
+        close();
+        // once this window is out of the way
+        if (auto *a = m_main->action("settings"); a && box.clickedButton() == settings)
+            QMetaObject::invokeMethod(a, &QAction::trigger, Qt::QueuedConnection);
         return false;
     }
     // Aegisub: a line picked in the grid meanwhile is where the check goes on, and round to
@@ -168,7 +192,8 @@ void SpellCheckDialog::showWord(int row, int start, const QString &word) {
 }
 
 void SpellCheckDialog::replace(bool all) {
-    if (!m_tab || m_word->text().isEmpty()) return;
+    if (!m_tab || !spell::get()) return (void)findNext(); // which says so and closes
+    if (m_word->text().isEmpty()) return;
     auto &s = m_tab->s();
     const QString word = m_word->text(), with = m_with->text();
     std::vector<size_t> rows;

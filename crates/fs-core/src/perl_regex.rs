@@ -158,7 +158,8 @@ fn class_name(name: &str) -> Option<String> {
 }
 
 /// What boost's Perl syntax has and PCRE2 does not. Outside character classes: `\<` `\>` (word
-/// start and end), `` \` `` and `\'` (buffer start and end). Anywhere: `\l` `\u` (a lower- or
+/// start and end), `` \` `` and `\'` (buffer start and end), `\C` (one character, line ends too:
+/// PCRE2's is one byte, which can end a match inside a letter). Anywhere: `\l` `\u` (a lower- or
 /// upper-case letter) and `\L` `\U` (anything else), the long names of the Unicode categories
 /// in `\p{…}`, and boost's own names in `[[:…:]]`. Nothing between `\Q` and `\E` is touched.
 fn translate(pattern: &str) -> String {
@@ -218,6 +219,7 @@ fn translate(pattern: &str) -> String {
             ('>', false) => out.push_str(r"\b(?<=\w)"),
             ('`', false) => out.push_str(r"\A"),
             ('\'', false) => out.push_str(r"\z"),
+            ('C', false) => out.push_str("(?s:.)"),
             ('l', _) => out.push_str(r"\p{Ll}"),
             ('u', _) => out.push_str(r"\p{Lu}"),
             ('L', _) => out.push_str(r"\P{Ll}"),
@@ -255,7 +257,8 @@ impl Regex {
         let original = pattern;
         let translated = translate(pattern);
         let pattern = translated.as_str();
-        let mut opts = PCRE2_UTF | PCRE2_UCP;
+        // no single bytes: the ranges of a match are used to slice text
+        let mut opts = PCRE2_UTF | PCRE2_UCP | PCRE2_NEVER_BACKSLASH_C;
         if flags & ICASE != 0 {
             opts |= PCRE2_CASELESS;
         }
@@ -744,6 +747,10 @@ mod tests {
         assert_eq!(found(r"[[:^l:]]+", "abCDe").as_deref(), Some("CD"));
         assert_eq!(found(r"[[:alpha:]]+\>", "12 abc.").as_deref(), Some("abc"));
         assert_eq!(found(r"[[:unicode:]]+", "abżłów").as_deref(), Some("żł"));
+        // one character, never a byte of it
+        assert_eq!(found(r"\C", "ąab").as_deref(), Some("ą"));
+        assert_eq!(found(r"b\C\C", "ab\nż").as_deref(), Some("b\nż"));
+        assert!(Regex::new(r"[\C]", 0).is_err());
         // quoted text is the text
         assert_eq!(
             found(r"\Q\u[[:l:]]\E", r"x\u[[:l:]]").as_deref(),

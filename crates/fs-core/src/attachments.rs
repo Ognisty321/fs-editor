@@ -243,15 +243,45 @@ impl Document {
     }
 }
 
-/// The file name to extract a stored attachment to (drops SSA's `_0`).
+/// The file name to extract a stored attachment to (drops SSA's `_0`). Empty for a name that is
+/// not safe as one: the script can be anybody's, and must not choose where its files go.
 pub fn file_name(name: &str) -> String {
     let lower = name.to_ascii_lowercase();
-    match lower.rfind('_') {
+    let plain = match lower.rfind('_') {
         Some(u) if lower.ends_with(".ttf") && u + 6 == name.len() => {
             format!("{}{}", &name[..u], &name[u + 2..])
         }
         _ => name.to_string(),
+    };
+    if is_safe_file_name(&plain) {
+        plain
+    } else {
+        String::new()
     }
+}
+
+/// Aegisub's is_safe_attachment_filename, with Windows' rules everywhere: one plain name, with no
+/// folder, drive or stream in it and no device's.
+fn is_safe_file_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with(['.', ' '])
+        || name.contains(|c: char| matches!(c, '/' | '\\' | ':') || c.is_control())
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let port = ["COM", "LPT"]
+        .iter()
+        .filter_map(|p| stem.strip_prefix(p))
+        .any(|n| {
+            matches!(n.chars().next(), Some('0'..='9' | '¹' | '²' | '³')) && n.chars().count() == 1
+        });
+    !port
+        && !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+        )
 }
 
 #[cfg(test)]
@@ -293,6 +323,44 @@ mod tests {
         // after a short last line the entry is over: a header is a header again
         let parsed = Document::parse("[Fonts]\nfontname: a.ttf\nAAAA\n[EVENTS]\n");
         assert_eq!(parsed.sections.len(), 2);
+    }
+
+    #[test]
+    fn a_name_that_leaves_the_folder_is_no_file_name() {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../../Startup/x.bat",
+            r"..\x.ttf",
+            r"C:\x.ttf",
+            "C:x.ttf",
+            "x.ttf:stream",
+            "/etc/x",
+            r"\\host\share\x.ttf",
+            "x\n.ttf",
+            "x.ttf.",
+            "x.ttf ",
+            "nul",
+            "Con.ttf",
+            "aux .txt",
+            "com1.otf",
+            "LPT9",
+            "../A_0.ttf",
+        ] {
+            assert_eq!(file_name(bad), "", "{bad:?}");
+        }
+        for good in [
+            "A.ttf",
+            "Zażółć gęślą.otf",
+            ".hidden",
+            "a..b.png",
+            "console.ttf",
+            "com10.ttf",
+            "common.ttf",
+        ] {
+            assert_eq!(file_name(good), good);
+        }
     }
 
     #[test]

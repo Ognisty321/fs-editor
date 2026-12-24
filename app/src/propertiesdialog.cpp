@@ -43,9 +43,9 @@ PropertiesDialog::PropertiesDialog(TabPanel *tab) : QDialog(tab), m_tab(tab) {
     m_w = spin(QString::number(fi.play_res_x));
     m_h = spin(QString::number(fi.play_res_y));
     auto *res = new QHBoxLayout;
-    res->addWidget(m_w);
+    res->addWidget(m_w, 1);
     res->addWidget(new QLabel("x", this));
-    res->addWidget(m_h);
+    res->addWidget(m_h, 1);
     // Aegisub's From video buttons: the resolutions (the one the video is shown at, which is not the
     // stored one for anamorphic video) and the matrix of the video open
     const auto fromVideo = [this](QBoxLayout *row, auto set) {
@@ -63,9 +63,9 @@ PropertiesDialog::PropertiesDialog(TabPanel *tab) : QDialog(tab), m_tab(tab) {
     m_lw = spin(fs::q(s.info_value("LayoutResX")));
     m_lh = spin(fs::q(s.info_value("LayoutResY")));
     auto *lres = new QHBoxLayout;
-    lres->addWidget(m_lw);
+    lres->addWidget(m_lw, 1);
     lres->addWidget(new QLabel("x", this));
-    lres->addWidget(m_lh);
+    lres->addWidget(m_lh, 1);
     auto *layoutFromVideo = fromVideo(lres, [this] {
         m_lw->setValue(m_tab->video()->displaySize().width());
         m_lh->setValue(m_tab->video()->displaySize().height());
@@ -77,6 +77,14 @@ PropertiesDialog::PropertiesDialog(TabPanel *tab) : QDialog(tab), m_tab(tab) {
     link->setChecked(QSettings().value("subs/linkResolutions", false).toBool());
     link->setToolTip(tr("Link the layout resolution to the script resolution: one that is set follows it"));
     lres->addWidget(link);
+    // the rows without the button keep its place, so their fields line up
+    link->ensurePolished();
+    const auto keepPlace = [this, w = link->sizeHint().width()](QBoxLayout *row) {
+        auto *gap = new QWidget(this);
+        gap->setFixedWidth(w);
+        row->addWidget(gap);
+    };
+    keepPlace(res);
     const auto follow = [this, link, layoutFromVideo] {
         const bool on = link->isChecked();
         m_lw->setEnabled(!on);
@@ -108,6 +116,7 @@ PropertiesDialog::PropertiesDialog(TabPanel *tab) : QDialog(tab), m_tab(tab) {
         if (m_matrix->findText(v) < 0) m_matrix->addItem(v);
         m_matrix->setCurrentText(v);
     });
+    keepPlace(mrow);
     f->addRow(tr("YCbCr matrix"), mrow);
     m_wrap = new QComboBox(this);
     m_wrap->addItems({tr("0: Smart wrapping, top line is wider"), tr("1: End-of-line word wrapping, only \\N breaks"),

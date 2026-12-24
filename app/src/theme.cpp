@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QPalette>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStyleHints>
@@ -22,15 +23,15 @@ struct Entry {
     bool lightBold = false; // Aegisub's Subtitle/Syntax/Bold defaults; the dark theme has none
 };
 
-// Light: Aegisub's default colours where it has them; dark: FS Editor's own
+// Light: Aegisub's default colours where it has them and they read well; dark: FS Editor's own
 const Entry kEntries[RoleCount] = {
     {GridBackground, "grid/background", QT_TRANSLATE_NOOP("theme", "Background"), 0, 0xff1f2227, 0xffffffff},
     {GridDialogue, "grid/dialogue", QT_TRANSLATE_NOOP("theme", "Line background"), 0, 0xff272b31, 0xffffffff},
     {GridComment, "grid/comment", QT_TRANSLATE_NOOP("theme", "Comment background"), 0, 0xff3b332e, 0xffd8def5},
-    {GridSelection, "grid/selection", QT_TRANSLATE_NOOP("theme", "Selection"), 0, 0x5a508cdc, 0x3200dc6e},
+    {GridSelection, "grid/selection", QT_TRANSLATE_NOOP("theme", "Selection"), 0, 0x643468b8, 0x3200dc6e},
     {GridOnVideo, "grid/onVideo", QT_TRANSLATE_NOOP("theme", "Lines visible on the video"), 0, 0x3c468c46,
      0x3cfff078},
-    {GridCollision, "grid/collision", QT_TRANSLATE_NOOP("theme", "Collisions"), 0, 0xffe06c6c, 0xffff0000},
+    {GridCollision, "grid/collision", QT_TRANSLATE_NOOP("theme", "Collisions"), 0, 0xffffa8a8, 0xffc80000},
     {GridCompare, "grid/compare", QT_TRANSLATE_NOOP("theme", "Compared lines"), 0, 0x509a5ad0, 0x3c965ad2},
     {GridCompareText, "grid/compareText", QT_TRANSLATE_NOOP("theme", "Differences of compared lines"), 0, 0x96b070f0,
      0x6eb070f0},
@@ -39,10 +40,10 @@ const Entry kEntries[RoleCount] = {
     {GridHeader, "grid/header", QT_TRANSLATE_NOOP("theme", "Header"), 0, 0xff17191d, 0xffa5cfe7},
     {GridHeaderText, "grid/headerText", QT_TRANSLATE_NOOP("theme", "Header text"), 0, 0xffb0b6be, 0xff000000},
     {GridLabelNormal, "grid/labelNormal", QT_TRANSLATE_NOOP("theme", "Line number"), 0, 0xff2d3e57, 0xffc4ecc9},
-    {GridLabelModified, "grid/labelModified", QT_TRANSLATE_NOOP("theme", "Line number: modified"), 0, 0xff55702c,
+    {GridLabelModified, "grid/labelModified", QT_TRANSLATE_NOOP("theme", "Line number: modified"), 0, 0xff4a6326,
      0xffe8d678},
     {GridLabelSaved, "grid/labelSaved", QT_TRANSLATE_NOOP("theme", "Line number: saved"), 0, 0xff4a4e56, 0xffd2d2d2},
-    {GridLabelDoubtful, "grid/labelDoubtful", QT_TRANSLATE_NOOP("theme", "Line number: doubtful"), 0, 0xffb8641a,
+    {GridLabelDoubtful, "grid/labelDoubtful", QT_TRANSLATE_NOOP("theme", "Line number: doubtful"), 0, 0xff8f4a10,
      0xffffaa5a},
     {GridActive, "grid/active", QT_TRANSLATE_NOOP("theme", "Active line border"), 0, 0xfff0b030, 0xffff5bef},
     {GridError, "grid/error", QT_TRANSLATE_NOOP("theme", "Over the limits"), 0, 0xff8a2525, 0xffffaaaa},
@@ -98,6 +99,19 @@ const Entry kEntries[RoleCount] = {
     {VisualShade, "visual/shade", QT_TRANSLATE_NOOP("theme", "Shaded area"), 3, 0x5a000000, 0x80000000},
 };
 
+// Defaults of earlier versions. The settings hold every colour of the theme in use, a built-in one's
+// too, so these would stay in place of the ones above.
+struct Former {
+    Role role;
+    bool dark;
+    QRgb was;
+};
+const Former kFormer[] = {{GridSelection, true, 0x5a508cdc},
+                          {GridCollision, true, 0xffe06c6c},
+                          {GridCollision, false, 0xffff0000},
+                          {GridLabelModified, true, 0xff55702c},
+                          {GridLabelDoubtful, true, 0xffb8641a}};
+
 std::optional<Theme> g_current;
 
 QString pathOf(const QString &name) { return userDir() + "/" + name + ".ini"; }
@@ -121,6 +135,10 @@ Theme read(QSettings &s) {
             t.colors[e.role] = c;
         if (hasBold(e.role)) t.bold[e.role] = s.value(QString("theme/bold/") + e.key, t.bold[e.role]).toBool();
     }
+    if (const bool dark = t.name == "Dark"; dark || t.name == "Light")
+        for (const Former &f : kFormer)
+            if (f.dark == dark && t.colors[f.role] == QColor::fromRgba(f.was))
+                t.colors[f.role] = QColor::fromRgba(dark ? kEntries[f.role].dark : kEntries[f.role].light);
     return t;
 }
 
@@ -161,6 +179,9 @@ void apply(const Theme &t, bool store) {
     emit notifier()->changed();
     for (QWidget *w : QApplication::allWidgets()) w->update(); // the grid, the audio, the video's tools
 }
+
+bool darkWindow() { return QApplication::palette().color(QPalette::Window).lightness() < 128; }
+QColor warningText() { return darkWindow() ? QColor(0xff7b7b) : QColor(0xb3261e); }
 
 QString label(Role r) { return QCoreApplication::translate("theme", kEntries[r].label); }
 

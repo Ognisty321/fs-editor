@@ -46,6 +46,7 @@ enum Cmd {
     /// Validate a file: parse warnings, missing styles, overlaps, CPS,
     /// negative durations. Exit code 1 if problems were found.
     Check {
+        #[arg(required = true)]
         files: Vec<PathBuf>,
         #[command(flatten)]
         load: LoadArgs,
@@ -56,7 +57,10 @@ enum Cmd {
         strict: bool,
     },
     /// Verify that loading and saving reproduces each file byte-for-byte.
-    Roundtrip { files: Vec<PathBuf> },
+    Roundtrip {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// Print the lines of a file as a table (like the editor grid).
     Lines {
         file: PathBuf,
@@ -121,13 +125,13 @@ enum Cmd {
         #[arg(long, conflicts_with = "after")]
         from_line: Option<usize>,
         /// Only lines starting at or after this time.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         after: Option<String>,
         /// Only lines with these styles (comma separated).
         #[arg(long, value_delimiter = ',')]
         styles: Vec<String>,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Sort lines.
     Sort {
@@ -135,7 +139,7 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = SortArg::Start)]
         by: SortArg,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Keep only lines matching a filter (others are deleted).
     Filter {
@@ -143,12 +147,12 @@ enum Cmd {
         #[command(flatten)]
         filter: FilterArgs,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Find and replace in line text (or another field).
     Replace {
         file: PathBuf,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         find: String,
         #[arg(long, allow_hyphen_values = true)]
         replace: String,
@@ -162,7 +166,7 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = FieldArg::Text)]
         field: FieldArg,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Change script resolution, scaling everything accordingly.
     Resample {
@@ -177,7 +181,7 @@ enum Cmd {
         #[arg(long)]
         stretch: bool,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Convert timing from one constant frame rate to another.
     ChangeFps {
@@ -187,20 +191,20 @@ enum Cmd {
         #[arg(long)]
         to: String,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Timing post-processor: lead-in/out, link adjacent lines, snap to keyframes.
     Postprocess {
         file: PathBuf,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         lead_in: Option<String>,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         lead_out: Option<String>,
         /// Link lines closer than this.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         adjacent: Option<String>,
         /// Link lines overlapping by no more than this.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         overlap: Option<String>,
         /// Where linked lines meet within the gap (0 = previous end, 1 = next start).
         #[arg(long, default_value_t = 0.5)]
@@ -209,12 +213,12 @@ enum Cmd {
         #[arg(long)]
         keyframes: Option<PathBuf>,
         /// Snap distance (applies before/after start and end).
-        #[arg(long, default_value = "250ms")]
+        #[arg(long, default_value = "250ms", allow_hyphen_values = true)]
         snap: String,
         #[command(flatten)]
         timing: TimingArgs,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Translation mode (Kainote compatible) operations.
     Tl {
@@ -224,6 +228,7 @@ enum Cmd {
     /// Frame/time conversions for a frame rate or timecodes file.
     Frame {
         /// Time (e.g. 0:01:02.50) or frame number (prefix with `f`, e.g. f1500).
+        #[arg(allow_hyphen_values = true)]
         value: String,
         #[command(flatten)]
         timing: TimingArgs,
@@ -253,18 +258,22 @@ enum Cmd {
 #[derive(Subcommand)]
 enum TlCmd {
     /// Show translation progress.
-    Status { file: PathBuf },
+    Status {
+        file: PathBuf,
+        #[command(flatten)]
+        load: LoadArgs,
+    },
     /// Turn translation mode on.
     Enable {
         file: PathBuf,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Turn it off, keeping translations (originals of translated lines are removed).
     Disable {
         file: PathBuf,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Fill translations from a plain text file (one line per subtitle).
     Paste {
@@ -274,10 +283,14 @@ enum TlCmd {
         #[arg(long, default_value_t = 1)]
         start: usize,
         #[command(flatten)]
-        out: OutArgs,
+        edit: EditArgs,
     },
     /// Write original texts, one per line (for external translation).
-    ExtractOriginal { file: PathBuf },
+    ExtractOriginal {
+        file: PathBuf,
+        #[command(flatten)]
+        load: LoadArgs,
+    },
 }
 
 #[derive(Args, Clone, Default)]
@@ -314,6 +327,15 @@ struct OutArgs {
     /// Overwrite the input file.
     #[arg(long)]
     in_place: bool,
+}
+
+/// A command that reads a file and writes it back changed.
+#[derive(Args, Clone, Default)]
+struct EditArgs {
+    #[command(flatten)]
+    load: LoadArgs,
+    #[command(flatten)]
+    out: OutArgs,
 }
 
 #[derive(Args, Clone, Default)]
@@ -437,11 +459,29 @@ fn load(path: &Path, args: &LoadArgs) -> Result<Loaded> {
     if let Some(f) = &args.input_fps {
         opts.fps = parse_fps(f)?;
     }
-    fs_formats::load_file(path, &opts).with_context(|| format!("loading {}", path.display()))
+    let l = fs_formats::load_file(path, &opts)
+        .with_context(|| format!("loading {}", path.display()))?;
+    if l.format == Format::MicroDvd && l.declared_fps.is_none() && args.input_fps.is_none() {
+        eprintln!(
+            "note: {} does not say its frame rate: taken as 23.976 (set it with --input-fps)",
+            path.display()
+        );
+    }
+    Ok(l)
 }
 
-fn load_default(path: &Path) -> Result<Loaded> {
-    load(path, &LoadArgs::default())
+/// Translation mode and the script resolution are kept in what only ASS and SSA have.
+fn need_ass(path: &Path, l: &Loaded, what: &str) -> Result<()> {
+    if !l.format.is_ass() {
+        bail!(
+            "{what} needs an ASS file, and {} is {}: run `fsed convert {} -o {}` first",
+            path.display(),
+            l.format.name(),
+            path.display(),
+            path.with_extension("ass").display()
+        );
+    }
+    Ok(())
 }
 
 /// The format a file name's extension promises, where one extension means one format.
@@ -457,9 +497,31 @@ fn format_of_extension(ext: &str) -> Option<Format> {
     })
 }
 
+/// Writes an output file whole or not at all, so a full disk cannot leave half a file where a good
+/// one was. A device or a pipe (`/dev/null`, `NUL`) is written to as it is: it cannot be replaced.
+fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => std::fs::write(path, bytes),
+        _ if is_device_name(path) => std::fs::write(path, bytes),
+        _ => fs_formats::replace_file(path, bytes),
+    }
+}
+
+/// Windows device names, with or without an extension, are not files in any folder.
+fn is_device_name(path: &Path) -> bool {
+    cfg!(windows)
+        && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+            ["nul", "con", "conout$", "prn"]
+                .iter()
+                .any(|d| s.eq_ignore_ascii_case(d))
+        })
+}
+
 /// Save an edited document in its original format and encoding (UTF-8 when the encoding lacks a
-/// character the edit brought in).
-fn write_out(input: &Path, loaded: &Loaded, doc: &Document, out: &OutArgs) -> Result<()> {
+/// character the edit brought in). A file in a simple format that the edit left as it was is
+/// written as it was, and what a changed one loses is said.
+fn write_edited(input: &Path, loaded: &Loaded, doc: &Document, edit: &EditArgs) -> Result<()> {
+    let out = &edit.out;
     // the file would hold one format under the name of another
     if let Some(p) = &out.output
         && let Some(named) = (p.extension().and_then(|e| e.to_str()))
@@ -476,14 +538,34 @@ fn write_out(input: &Path, loaded: &Loaded, doc: &Document, out: &OutArgs) -> Re
     }
     // MicroDVD counts frames: at the rate the file declares, else the one it was read with
     let declared = (loaded.declared_fps).and_then(|f| Framerate::from_fps(f).ok());
+    let read_at = match &edit.load.input_fps {
+        Some(f) => parse_fps(f)?,
+        None => LoadOptions::default().fps,
+    };
     let opts = SaveOptions {
         encoding: loaded.encoding,
         bom: loaded.bom,
         microdvd_fps_header: declared.is_some(),
-        fps: declared.unwrap_or(LoadOptions::default().fps),
+        fps: declared.unwrap_or(read_at),
         ..Default::default()
     };
-    let (bytes, enc, _) = fs_formats::save_bytes_fitting(doc, loaded.format, &opts);
+    let (mut bytes, mut enc, _) = fs_formats::save_bytes_fitting(doc, loaded.format, &opts);
+    if !loaded.format.is_ass() {
+        let source =
+            std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+        if doc.to_ass_string() == loaded.doc.to_ass_string() {
+            (bytes, enc) = (source, loaded.encoding);
+        } else {
+            let lost = fs_formats::lost_on_save(&source, loaded, &opts);
+            if !lost.is_empty() {
+                eprintln!(
+                    "note: {} is written without {}",
+                    input.display(),
+                    lost.join("; ")
+                );
+            }
+        }
+    }
     if enc != loaded.encoding {
         eprintln!(
             "{} cannot hold every character: written as {}",
@@ -493,7 +575,7 @@ fn write_out(input: &Path, loaded: &Loaded, doc: &Document, out: &OutArgs) -> Re
     }
     match (&out.output, out.in_place) {
         (Some(p), _) => {
-            std::fs::write(p, bytes).with_context(|| format!("writing {}", p.display()))?
+            write_file(p, &bytes).with_context(|| format!("writing {}", p.display()))?
         }
         (None, true) => {
             // the only copy there is: whole or not at all
@@ -544,7 +626,19 @@ fn parse_res(s: &str) -> Result<(i32, i32)> {
 }
 
 pub(crate) fn parse_time(s: &str) -> Result<Time> {
-    Time::parse_offset(s).with_context(|| format!("invalid time '{s}'"))
+    // more hours than an `i64` holds end at its edge
+    Time::parse_offset(s)
+        .filter(|t| t.ms().unsigned_abs() < i64::MAX as u64)
+        .with_context(|| format!("invalid time '{s}'"))
+}
+
+/// A distance between times, which has no direction.
+fn parse_distance(option: &str, s: &str) -> Result<Time> {
+    let t = parse_time(s)?;
+    if t.ms() < 0 {
+        bail!("{option} must not be negative: {s}");
+    }
+    Ok(t)
 }
 
 // ---------------------------------------------------------------------------
@@ -656,9 +750,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
             cps,
             strict,
         } => {
-            let mut bad = false;
+            let (mut bad, mut unreadable) = (false, false);
             for file in files {
-                let l = load(&file, &la)?;
+                let l = match load(&file, &la) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("error: {e:#}");
+                        unreadable = true;
+                        continue;
+                    }
+                };
                 let d = &l.doc;
                 let mut errors = Vec::new();
                 let mut warnings = Vec::new();
@@ -725,21 +826,35 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 }
                 bad |= !errors.is_empty();
             }
-            Ok(if bad {
+            Ok(if unreadable {
+                ExitCode::from(2)
+            } else if bad {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS
             })
         }
         Cmd::Roundtrip { files } => {
-            let mut failed = 0;
-            for f in &files {
+            let read = |f: &Path| -> Result<(Vec<u8>, Loaded)> {
                 let bytes = std::fs::read(f).with_context(|| format!("reading {}", f.display()))?;
                 let l = fs_formats::load_bytes(
                     &bytes,
                     f.extension().and_then(|e| e.to_str()),
                     &LoadOptions::default(),
-                )?;
+                )
+                .with_context(|| format!("loading {}", f.display()))?;
+                Ok((bytes, l))
+            };
+            let (mut failed, mut unreadable) = (0, false);
+            for f in &files {
+                let (bytes, l) = match read(f) {
+                    Ok(read) => read,
+                    Err(e) => {
+                        eprintln!("error: {e:#}");
+                        unreadable = true;
+                        continue;
+                    }
+                };
                 if !l.format.is_ass() {
                     println!(
                         "SKIP {} ({} is not lossless by design)",
@@ -769,7 +884,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     failed += 1;
                 }
             }
-            Ok(if failed > 0 {
+            Ok(if unreadable {
+                ExitCode::from(2)
+            } else if failed > 0 {
                 ExitCode::FAILURE
             } else {
                 ExitCode::SUCCESS
@@ -945,9 +1062,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             from_line,
             after,
             styles,
-            out,
+            edit,
         } => {
-            let l = load_default(&file)?;
+            let l = load(&file, &edit.load)?;
             let fr = timing.framerate()?;
             let amount = match (&by, frames) {
                 (Some(b), None) => ShiftAmount::Time(parse_time(b)?),
@@ -976,11 +1093,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 ops::shift_times(d, &rows, amount, which, st)
             });
             eprintln!("shifted {n} line(s)");
-            write_out(&file, &l, &ed.doc, &out)?;
+            write_edited(&file, &l, &ed.doc, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Sort { file, by, out } => {
-            let l = load_default(&file)?;
+        Cmd::Sort { file, by, edit } => {
+            let l = load(&file, &edit.load)?;
             let mut d = l.doc.clone();
             let key = match by {
                 SortArg::Start => SortKey::Start,
@@ -992,11 +1109,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 SortArg::Text => SortKey::Text,
             };
             ops::sort_events(&mut d, key, None);
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Filter { file, filter, out } => {
-            let l = load_default(&file)?;
+        Cmd::Filter { file, filter, edit } => {
+            let l = load(&file, &edit.load)?;
             let mut d = l.doc.clone();
             let keep = build_filter(&filter)?.apply(&d);
             let mut gone = vec![true; d.event_count()];
@@ -1004,7 +1121,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let gone: Vec<usize> = (0..gone.len()).filter(|&i| gone[i]).collect();
             let n = ops::delete_rows(&mut d, &gone);
             eprintln!("kept {} line(s), removed {n}", keep.len());
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Replace {
@@ -1015,12 +1132,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             ignore_case,
             skip_tags,
             field,
-            out,
+            edit,
         } => {
             if find.is_empty() {
                 bail!("nothing to find: --find is empty");
             }
-            let l = load_default(&file)?;
+            let l = load(&file, &edit.load)?;
             let mut d = l.doc.clone();
             let field = match field {
                 FieldArg::Text => Field::Text,
@@ -1041,7 +1158,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 },
             );
             eprintln!("{n} replacement(s)");
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Resample {
@@ -1049,9 +1166,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             to,
             from,
             stretch,
-            out,
+            edit,
         } => {
-            let l = load_default(&file)?;
+            let l = load(&file, &edit.load)?;
+            need_ass(&file, &l, "changing the resolution")?;
             let mut d = l.doc.clone();
             let from = match from {
                 Some(f) => parse_res(&f)?,
@@ -1072,19 +1190,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 },
             );
             eprintln!("resampled {}x{} → {}x{}", from.0, from.1, to.0, to.1);
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::ChangeFps {
             file,
             from,
             to,
-            out,
+            edit,
         } => {
-            let l = load_default(&file)?;
+            let l = load(&file, &edit.load)?;
             let mut d = l.doc.clone();
             ops::change_fps(&mut d, &parse_fps(&from)?, &parse_fps(&to)?);
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Postprocess {
@@ -1097,9 +1215,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             keyframes,
             snap,
             timing,
-            out,
+            edit,
         } => {
-            let l = load_default(&file)?;
+            let l = load(&file, &edit.load)?;
             let mut d = l.doc.clone();
             let kfs = match &keyframes {
                 Some(p) => Some(fs_core::keyframes::parse(&read_numbers(p)?)?),
@@ -1110,12 +1228,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             } else {
                 None
             };
-            let snap = parse_time(&snap)?;
+            let snap = parse_distance("--snap", &snap)?;
+            let distance = |option, s: &Option<String>| {
+                s.as_deref().map(|s| parse_distance(option, s)).transpose()
+            };
             let pp = ops::PostProcess {
                 lead_in: lead_in.as_deref().map(parse_time).transpose()?,
                 lead_out: lead_out.as_deref().map(parse_time).transpose()?,
-                adjacent_threshold: adjacent.as_deref().map(parse_time).transpose()?,
-                adjacent_overlap: overlap.as_deref().map(parse_time).transpose()?,
+                adjacent_threshold: distance("--adjacent", &adjacent)?,
+                adjacent_overlap: distance("--overlap", &overlap)?,
                 adjacent_bias: bias,
                 keyframes: kfs.as_deref().zip(fr.as_ref()),
                 kf_before_start: snap,
@@ -1125,7 +1246,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 styles: Vec::new(),
             };
             ops::post_process(&mut d, &Rows::All, &pp);
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Tl { cmd } => run_tl(cmd),
@@ -1178,7 +1299,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let fr = Framerate::parse_timecodes(&read_numbers(&input)?)?;
             let s = fr.to_v2_string(frames);
             match output {
-                Some(o) => std::fs::write(o, s)?,
+                Some(o) => write_file(&o, s.as_bytes())?,
                 None => print!("{s}"),
             }
             Ok(ExitCode::SUCCESS)
@@ -1188,8 +1309,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn run_tl(cmd: TlCmd) -> Result<ExitCode> {
     match cmd {
-        TlCmd::Status { file } => {
-            let l = load_default(&file)?;
+        TlCmd::Status { file, load: la } => {
+            let l = load(&file, &la)?;
             let d = &l.doc;
             match tlmode::tl_style(d) {
                 None => println!("translation mode: off"),
@@ -1212,39 +1333,42 @@ fn run_tl(cmd: TlCmd) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        TlCmd::Enable { file, out } => {
-            let l = load_default(&file)?;
+        TlCmd::Enable { file, edit } => {
+            let l = load(&file, &edit.load)?;
+            need_ass(&file, &l, "translation mode")?;
             let mut d = l.doc.clone();
             tlmode::enable(&mut d);
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
-        TlCmd::Disable { file, out } => {
-            let l = load_default(&file)?;
+        TlCmd::Disable { file, edit } => {
+            let l = load(&file, &edit.load)?;
             let mut d = l.doc.clone();
             tlmode::disable(&mut d);
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
         TlCmd::Paste {
             file,
             text,
             start,
-            out,
+            edit,
         } => {
-            let l = load_default(&file)?;
+            let l = load(&file, &edit.load)?;
+            need_ass(&file, &l, "translation mode")?;
             let mut d = l.doc.clone();
             tlmode::enable(&mut d);
-            let bytes = std::fs::read(&text)?;
+            let bytes =
+                std::fs::read(&text).with_context(|| format!("reading {}", text.display()))?;
             let (t, _) = fs_formats::encoding::decode(&bytes, None);
             let lines: Vec<&str> = t.lines().map(|x| x.trim_end_matches('\r')).collect();
             let n = tlmode::paste_translation(&mut d, start.saturating_sub(1), &lines);
             eprintln!("filled {n} row(s)");
-            write_out(&file, &l, &d, &out)?;
+            write_edited(&file, &l, &d, &edit)?;
             Ok(ExitCode::SUCCESS)
         }
-        TlCmd::ExtractOriginal { file } => {
-            let l = load_default(&file)?;
+        TlCmd::ExtractOriginal { file, load: la } => {
+            let l = load(&file, &la)?;
             for r in tlmode::rows(&l.doc) {
                 println!("{}", tlmode::original_text(&l.doc, r));
             }

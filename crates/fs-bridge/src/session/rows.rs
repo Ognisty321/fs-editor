@@ -8,7 +8,7 @@ use fs_core::model::{AssVersion, EventField};
 use fs_core::ops;
 use fs_core::par;
 use fs_core::tags;
-use fs_core::tlmode;
+use fs_core::tlmode::{self, TlRow};
 use fs_core::{Document, Event, EventEntry, Time};
 
 use super::{Session, event_hash, sync_originals};
@@ -136,6 +136,25 @@ impl Session {
         ci.styles = styles.into_iter().map(String::from).collect();
         (ci.actors, ci.effects) = (owned(actors), owned(effects));
         ci
+    }
+
+    pub fn spans_of(&self, rows: &[usize]) -> Vec<RowSpan> {
+        rows.iter()
+            .map(|&r| self.ed.doc.event(self.tl_row(r)?.main()))
+            .map(|ev| RowSpan {
+                start: ev.map_or(0, |ev| ev.start.ms()),
+                end: ev.map_or(0, |ev| ev.end.ms()),
+                comment: ev.is_some_and(|ev| ev.is_comment()),
+            })
+            .collect()
+    }
+
+    pub fn rows_with_styles(&self, styles: &[String]) -> Vec<usize> {
+        let events = self.ed.doc.events();
+        (self.rows.iter().enumerate())
+            .filter(|(_, r)| styles.contains(&events[r.main()].event.style))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn row_spans(&self) -> Vec<RowSpan> {
@@ -290,7 +309,7 @@ impl Session {
     /// selected line, Aegisub's SetSelectedRows); edits with the same non-empty `amend` make one
     /// undo step.
     pub fn set_rows_values(&mut self, rows: &[usize], field: &str, values: &[String], amend: &str) {
-        let main = matches!(field, "style" | "effect" | "text");
+        let main = matches!(field, "style" | "text");
         let mut evs = Vec::with_capacity(rows.len());
         for (k, r) in rows.iter().enumerate().take(values.len()) {
             let Some(r) = self.tl_row(*r) else { continue };
@@ -313,7 +332,7 @@ impl Session {
                         let (p, _) = tlmode::split_actor(&ev.actor);
                         ev.actor = tlmode::join_actor(&p, value);
                     }
-                    "effect" => ev.effect = value.clone(),
+                    "effect" => put_effect(ev, value),
                     "layer" => ev.layer = num(),
                     "margin_l" => ev.margin_l = num(),
                     "margin_r" => ev.margin_r = num(),
@@ -612,10 +631,21 @@ impl Session {
             .map(|p| p.unwrap_or_else(|l| Event::dialogue(Time(0), Time(0), "", l)))
             .collect();
         let n = pasted.len().min(rows.len());
-        let (evs, tl) = (self.main_events(&rows[..n]), self.tl_pairs(&rows[..n]));
+        let lines: Vec<(TlRow, &Event)> = (rows.iter().zip(&pasted))
+            .filter_map(|(&r, src)| Some((self.tl_row(r)?, src)))
+            .collect();
+        // a line not translated yet gets its translation from the text, as when one is typed
+        let (tl, tl_mode) = (self.tl_pairs(&rows[..n]), self.tl);
+        let untranslated = |r: &TlRow| tl_mode && r.translation.is_none();
+        let mut fresh: Vec<(TlRow, &str)> = (lines.iter())
+            .filter(|(r, src)| fields & 1024 != 0 && untranslated(r) && !src.text.is_empty())
+            .map(|&(r, src)| (r, src.text.as_str()))
+            .collect();
+        fresh.sort_by_key(|(r, _)| r.original);
+        fresh.dedup_by_key(|(r, _)| r.original);
         self.edit("Paste lines over", |d| {
-            for (src, &e) in pasted.iter().zip(&evs) {
-                let ev = d.event_mut(e).unwrap();
+            for (r, src) in &lines {
+                let ev = d.event_mut(r.main()).unwrap();
                 let on = |bit: u16| fields & bit != 0;
                 if on(1) {
                     ev.kind = src.kind;
@@ -645,16 +675,28 @@ impl Session {
                     ev.margin_v = src.margin_v;
                 }
                 if on(512) {
-                    ev.effect.clone_from(&src.effect);
+                    put_effect(ev, &src.effect);
                 }
-                if on(1024) {
+                if on(1024) && !untranslated(r) {
                     ev.text.clone_from(&src.text);
                 }
             }
             sync_originals(d, &tl);
+            // last: the originals put in are copies of their lines and move the ones after them
+            let (rows, texts): (Vec<TlRow>, Vec<&str>) = fresh.into_iter().unzip();
+            tlmode::set_translations(d, &rows, &texts);
         });
         rows[..n].to_vec()
     }
+}
+
+/// The line's effect; the "not confirmed" mark, kept at its end, is not part of what is written.
+fn put_effect(ev: &mut Event, value: &str) {
+    ev.effect = if tlmode::is_doubtful(&ev.effect) {
+        format!("{}{}", tlmode::strip_doubtful(value), tlmode::DOUBTFUL_MARK)
+    } else {
+        value.to_string()
+    };
 }
 
 fn wraps(text: &str) -> String {
@@ -936,6 +978,22 @@ mod tests {
         assert_eq!((s.row_count(), s.row(0).text.as_str()), (1, ""));
     }
 
+    #[test]
+    fn times_and_styles_are_read_without_the_rows() {
+        let mut s = session(ASS);
+        let mut r = s.row(1);
+        r.style = "Other".into();
+        s.set_row(1, &r, "");
+        let spans = s.spans_of(&[2, 0, 99]);
+        let times: Vec<_> = spans.iter().map(|t| (t.start, t.end)).collect();
+        assert_eq!(
+            times,
+            [(s.row(2).start, s.row(2).end), (1000, 2000), (0, 0)]
+        );
+        assert_eq!(s.rows_with_styles(&["Other".into(), "None".into()]), [1]);
+        assert!(s.rows_with_styles(&[]).is_empty());
+    }
+
     /// Lines remembered by id stay themselves when lines are added before them or translated.
     #[test]
     fn row_ids_follow_their_lines() {
@@ -1140,6 +1198,69 @@ mod tests {
             (before.layer, before.style.as_str())
         );
         assert_eq!((s.row(0).start, s.row(0).text.as_str()), (0, "plain"));
+    }
+
+    /// Translator mode: pasted text is the translation, never the original, and what else is
+    /// pasted goes to both halves of a line that had no translation.
+    #[test]
+    fn paste_over_writes_the_translation() {
+        let mut s = session(ASS);
+        s.tl_enable(true);
+        s.paste_translation(1, "dwa");
+        let before: Vec<_> = (0..3).map(|i| s.row(i)).collect();
+        let clip = "Dialogue: 5,0:00:09.00,0:00:10.00,Other,Bob,0,0,0,,trzy\njeden\nDWA";
+        assert_eq!(s.paste_over(&[2, 0, 1], clip, 4 | 1024), [2, 0, 1]);
+        assert_eq!(s.row_count(), before.len());
+        for (i, (text, start)) in [("jeden", 0), ("DWA", 0), ("trzy", 9000)]
+            .into_iter()
+            .enumerate()
+        {
+            let r = s.row(i);
+            assert_eq!(
+                (r.text.as_str(), r.start, r.translated),
+                (text, start, true)
+            );
+            assert_eq!(r.original, before[i].original);
+            assert_eq!(r.style, before[i].style);
+            let pair = s.tl_row(i).unwrap();
+            assert_eq!(s.ed.doc.event(pair.original).unwrap().start.ms(), start);
+        }
+        s.undo();
+        // no text to paste leaves an untranslated line as it is
+        s.paste_over(
+            &[0],
+            "Dialogue: 5,0:00:09.00,0:00:10.00,Other,,0,0,0,,",
+            2 | 1024,
+        );
+        let r = s.row(0);
+        assert_eq!((r.layer, r.translated), (5, false));
+        assert_eq!(r.original, before[0].original);
+    }
+
+    /// The effect of several lines at once: each keeps its "not confirmed" mark.
+    #[test]
+    fn effect_of_several_lines_keeps_the_doubtful_mark() {
+        let mut s = session(ASS);
+        s.tl_enable(true);
+        s.paste_translation(0, "jeden");
+        s.paste_translation(1, "dwa");
+        let mut r = s.row(0);
+        r.doubtful = true;
+        s.set_row(0, &r, "");
+        s.set_rows_field(&[0, 1, 2], "effect", "fx");
+        let seen: Vec<_> = (0..3)
+            .map(|i| (s.row(i).effect, s.row(i).doubtful))
+            .collect();
+        let fx = |doubtful| ("fx".to_string(), doubtful);
+        assert_eq!(seen, [fx(true), fx(false), fx(false)]);
+        let original = s.tl_row(0).unwrap().original;
+        assert_eq!(s.ed.doc.event(original).unwrap().effect, "fx");
+        s.paste_over(
+            &[0],
+            "Dialogue: 0,0:00:09.00,0:00:10.00,Other,,0,0,0,fy,",
+            512,
+        );
+        assert_eq!((s.row(0).effect.as_str(), s.row(0).doubtful), ("fy", true));
     }
 
     /// Thousands of lines go over several threads: they come out in order, as a few do.

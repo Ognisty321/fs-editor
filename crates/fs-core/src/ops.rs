@@ -178,6 +178,13 @@ pub fn change_fps(doc: &mut Document, from: &Framerate, to: &Framerate) {
                 }
                 _ => &[],
             };
+            // both times 0 is the whole line, and a second time of 0 in \t the line's end
+            let zero = |k: usize| int(t, k) == Some(0);
+            let starts = match (t.name.as_str(), starts) {
+                ("move" | "t", &[a, b]) if zero(a) && zero(b) => &[],
+                ("t", &[_, b]) if zero(b) => &starts[..1],
+                _ => starts,
+            };
             if starts.is_empty() && t.name != "fad" {
                 return;
             }
@@ -1523,20 +1530,26 @@ pub fn post_process(doc: &mut Document, rows: &Rows, pp: &PostProcess<'_>) {
     }
 }
 
-/// The keyframe nearest `t` within `before`/`after` of it (the earlier one on a tie), else `t`.
+/// The keyframe nearest `t` (the earlier one on a tie) when it is within `before`/`after` of it,
+/// else `t`: one farther away is not taken for the nearest being out of reach (Aegisub).
 /// `kfs` sorted: only the neighbours on each side can be nearest.
 fn snap_to(kfs: &[i64], t: Time, before: Time, after: Time) -> Time {
-    let p = kfs.partition_point(|&k| k < t.ms());
-    let below = p
-        .checked_sub(1)
-        .map(|i| kfs[i])
-        .filter(|&k| t.ms() - k <= before.ms());
-    let above = kfs.get(p).copied().filter(|&k| k - t.ms() <= after.ms());
-    Time(match (below, above) {
-        (Some(b), Some(a)) if a - t.ms() < t.ms() - b => a,
+    let t = t.ms();
+    let p = kfs.partition_point(|&k| k < t);
+    let below = p.checked_sub(1).map(|i| kfs[i]);
+    let above = kfs.get(p).copied();
+    let nearest = match (below, above) {
+        (Some(b), Some(a)) if a - t < t - b => a,
         (Some(b), _) => b,
-        (None, a) => a.unwrap_or(t.ms()),
-    })
+        (None, Some(a)) => a,
+        (None, None) => t,
+    };
+    let near = if nearest < t {
+        t - nearest <= before.ms()
+    } else {
+        nearest - t <= after.ms()
+    };
+    Time(if near { nearest } else { t })
 }
 
 // ---------------------------------------------------------------------------
@@ -1627,6 +1640,17 @@ pub fn resample(doc: &mut Document, r: &Resample) {
             }
         }
     }
+    // LayoutRes, which libass measures \blur and perspective in, takes the borders and the new
+    // shape but not the scale: \blur stays as written and grows with the picture (Aegisub)
+    let res = |key: &str| doc.info(key).and_then(|v| v.trim().parse::<i32>().ok());
+    let layout = match (res("LayoutResX"), res("LayoutResY")) {
+        (Some(x), Some(y)) if x != 0 && y != 0 => {
+            let (x, y) = (x as f64, y as f64);
+            let new_y = y + (y * (margin[2] + margin[3]) as f64 / sy as f64).round();
+            Some(((x * (new_y / y) * new_ar / old_ar).round(), new_y))
+        }
+        _ => None,
+    };
     sx = (sx + margin[0] + margin[1]).max(1);
     sy = (sy + margin[2] + margin[3]).max(1);
     let (rx, ry) = (dx as f64 / sx as f64, dy as f64 / sy as f64);
@@ -1678,8 +1702,7 @@ pub fn resample(doc: &mut Document, r: &Resample) {
             let factor = match t.name.as_str() {
                 // \fs+n and \fs-n change the size by n tenths of itself: nothing to scale
                 "fs" if t.args.first().is_some_and(|a| a.starts_with(['+', '-'])) => None,
-                // \blur too, unlike Aegisub: libass measures it in script pixels
-                "fs" | "bord" | "shad" | "ybord" | "yshad" | "fsp" | "pbo" | "blur" => Some(ry),
+                "fs" | "bord" | "shad" | "ybord" | "yshad" | "fsp" | "pbo" => Some(ry),
                 "xbord" | "xshad" => Some(rx),
                 "fscx" if ar != 1.0 => Some(ar),
                 _ => None,
@@ -1793,6 +1816,10 @@ pub fn resample(doc: &mut Document, r: &Resample) {
     });
     doc.set_info("PlayResX", &dx.to_string());
     doc.set_info("PlayResY", &dy.to_string());
+    if let Some((x, y)) = layout {
+        doc.set_info("LayoutResX", &(x as i32).to_string());
+        doc.set_info("LayoutResY", &(y as i32).to_string());
+    }
     if let Some((_, to)) = &r.matrix {
         doc.set_info("YCbCr Matrix", to);
     }
@@ -2628,16 +2655,16 @@ mod tests {
     fn snap_to_matches_a_scan_of_every_keyframe() {
         let kfs = [100, 300, 500, 520, 900];
         let scan = |t: i64, before: i64, after: i64| {
-            let mut best: Option<i64> = None;
-            for &k in &kfs {
-                let d = k - t;
-                let ok = (d <= 0 && -d <= before) || (d >= 0 && d <= after);
-                if ok && best.is_none_or(|b| (b - t).abs() > d.abs()) {
-                    best = Some(k);
-                }
-            }
-            best.unwrap_or(t)
+            // the first of the nearest
+            let k = *kfs.iter().min_by_key(|&&k| (k - t).abs()).unwrap();
+            let ok = (k <= t && t - k <= before) || (k >= t && k - t <= after);
+            if ok { k } else { t }
         };
+        // the nearest, 140 before, is out of reach; the one 319 after is within its own limit
+        assert_eq!(
+            snap_to(&[2440, 2899], Time(2580), Time(120), Time(360)),
+            Time(2580)
+        );
         for t in (0..1000).step_by(10) {
             for (before, after) in [(0, 0), (100, 100), (50, 200), (250, 10)] {
                 let got = snap_to(&kfs, Time(t), Time(before), Time(after)).ms();
@@ -2781,6 +2808,74 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_of_single_bytes_cuts_no_letter() {
+        let mut d = doc(&[("0:00:00.00", "0:00:01.00", "Default", "ąab b")]);
+        let r = Replace {
+            matcher: TextMatcher::new(r"(\C)a", true, true, Field::Text).unwrap(),
+            replacement: "$1".into(),
+            first_only: false,
+            case: CaseRule::Written,
+        };
+        replace(&mut d, &Rows::All, &r);
+        assert_eq!(d.event(0).unwrap().text, "ąb b");
+    }
+
+    #[test]
+    fn resample_keeps_blur_and_reshapes_the_layout() {
+        let run = |to, ar_mode, layout: bool| {
+            let mut d = doc(&[("0:00:00.00", "0:00:01.00", "Default", r"{\blur6\bord2}x")]);
+            if layout {
+                d.set_info("LayoutResX", "1280");
+                d.set_info("LayoutResY", "960");
+            }
+            let r = Resample {
+                from: (640, 480),
+                to,
+                ar_mode,
+                ..Resample::default()
+            };
+            resample(&mut d, &r);
+            let text = d.event(0).unwrap().text.clone();
+            let res = |k| d.info(k).map(str::to_string);
+            (text, res("LayoutResX"), res("LayoutResY"))
+        };
+        let is = |got: (String, Option<String>, Option<String>), text: &str, x: &str, y: &str| {
+            let (t, gx, gy) = got;
+            assert_eq!(
+                (t.as_str(), gx.as_deref(), gy.as_deref()),
+                (text, Some(x), Some(y))
+            );
+        };
+        // the scale alone leaves it, the shape changes its width, borders its height
+        is(
+            run((1280, 960), ArMode::Stretch, true),
+            r"{\blur6\bord4}x",
+            "1280",
+            "960",
+        );
+        is(
+            run((1280, 720), ArMode::Stretch, true),
+            r"{\blur6\bord3}x",
+            "1707",
+            "960",
+        );
+        is(
+            run((1280, 720), ArMode::AddBorder, true),
+            r"{\blur6\bord3}x",
+            "1707",
+            "960",
+        );
+        is(
+            run((1280, 720), ArMode::RemoveBorder, true),
+            r"{\blur6\bord4}x",
+            "1280",
+            "720",
+        );
+        let none = run((1280, 960), ArMode::Stretch, false);
+        assert_eq!(none, (r"{\blur6\bord4}x".into(), None, None));
+    }
+
+    #[test]
     fn resample_aspect_modes() {
         let line = r"{\pos(0,0)\fsp2\p1}m 0 0 l 10 10";
         let run = |ar_mode, matrix: Option<(&str, &str)>| {
@@ -2895,6 +2990,18 @@ mod tests {
         let e = d.event(0).unwrap();
         assert_eq!((e.start.ms(), e.end.ms()), (500, 1000));
         assert_eq!(e.text, r"{\move(0,0,1,1,100,200)\fad(100,200)\k25}a{\k25}b");
+        // times that say "the whole line" or "to its end" go on saying it
+        let mut d = doc(&[(
+            "0:00:00.03",
+            "0:00:05.00",
+            "Default",
+            r"{\move(1,2,3,4,0,0)\t(0,0,\fs9)\t(1000,0,\fs8)\t(0,1000,\fs7)}a",
+        )]);
+        change_fps(&mut d, &fr(25), &fr(24));
+        let text = &d.event(0).unwrap().text;
+        assert!(text.contains(r"\move(1,2,3,4,0,0)\t(0,0,\fs9)"), "{text}");
+        assert!(text.contains(r",0,\fs8)") && !text.contains(r"\t(1000,0,"));
+        assert!(!text.contains(r"\t(0,1000,"), "{text}");
     }
 
     #[test]
@@ -2970,6 +3077,17 @@ mod tests {
         assert_eq!(e(2).text, "plain");
         let texts: Vec<String> = (3..6).map(|i| e(i).text).collect();
         assert_eq!(texts, ["a", "b", "c"]);
+        // tags in a block of their own before the first \k are the first syllable's
+        let mut own = doc(&[(
+            "0:00:01.00",
+            "0:00:01.50",
+            "Default",
+            r"{\pos(1,1)}{\k20}ka{\k30}ra",
+        )]);
+        assert_eq!(split_by_karaoke(&mut own, &[0]), [0, 1]);
+        let first = own.event(0).unwrap();
+        assert_eq!((first.start.ms(), first.end.ms()), (1000, 1200));
+        assert_eq!(first.text, r"{\pos(1,1)}ka");
         assert_eq!(
             (e(5).start.ms(), e(5).end.ms(), d.event_count()),
             (7200, 7300, 6)

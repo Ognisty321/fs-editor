@@ -82,6 +82,15 @@ fn is_srt_timing(l: &str) -> bool {
     })
 }
 
+/// Whether a timing line has something after its times: SubRip's `X1:… Y2:…`, which is not kept.
+pub(crate) fn srt_has_positions(text: &str) -> bool {
+    lines_of(text).any(|l| {
+        is_srt_timing(l)
+            && l.split_once("-->")
+                .is_some_and(|(_, b)| b.split_whitespace().nth(1).is_some())
+    })
+}
+
 /// The writers here end their lines with `\n`; a document's file gets the ending the document
 /// has (`save_bytes`).
 pub fn write_srt(subs: &[Sub]) -> String {
@@ -183,6 +192,62 @@ pub fn parse_vtt(text: &str) -> Vec<Sub> {
     out
 }
 
+/// The parts of a WebVTT file [`parse_vtt`] reads no line from and [`write_vtt`] does not write,
+/// named for a message.
+pub(crate) fn vtt_extras(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = lines_of(text.trim_start_matches('\u{feff}')).collect();
+    let mut lost: Vec<String> = Vec::new();
+    let mut settings: Vec<&str> = Vec::new();
+    let mut add = |what: String| {
+        if !lost.contains(&what) {
+            lost.push(what);
+        }
+    };
+    for (n, block) in lines.split(|l| l.trim().is_empty()).enumerate() {
+        let Some(first) = block.first() else { continue };
+        // cues may follow the first line at once
+        let block = if n == 0 && is_vtt(first) {
+            if first.trim() != "WEBVTT" || block.get(1).is_some_and(|l| !l.contains("-->")) {
+                add("the header".into());
+            }
+            &block[1..]
+        } else {
+            block
+        };
+        let Some(at) = block.iter().take(2).position(|l| l.contains("-->")) else {
+            if n > 0 {
+                add(match block[0].split_whitespace().next() {
+                    Some(k @ ("NOTE" | "STYLE" | "REGION")) => format!("the {k} blocks"),
+                    _ => "the text outside the cues".into(),
+                });
+            }
+            continue;
+        };
+        if at > 0 {
+            add("the cue names".into());
+        }
+        // after the end time; what `write_vtt` writes, or what means the same, is kept
+        let after = block[at].split_once("-->").map_or("", |(_, b)| b);
+        for s in after.split_whitespace().skip(1) {
+            let kept = match s.split_once(':') {
+                Some(("line", v)) => matches!(v, "0" | "50%" | "-1" | "100%"),
+                Some(("align", _)) => true,
+                _ => false,
+            };
+            if !kept && !settings.contains(&s) {
+                settings.push(s);
+            }
+        }
+    }
+    if !settings.is_empty() {
+        // a file may place every cue by itself
+        let more = if settings.len() > 4 { ", …" } else { "" };
+        settings.truncate(4);
+        lost.push(format!("the cue settings {}{more}", settings.join(", ")));
+    }
+    lost
+}
+
 /// Write WebVTT: italics, bold and underline are its tags, the rest of the formatting it has no
 /// tag for, and an alignment other than bottom centre is told by the cue's settings.
 pub fn write_vtt(subs: &[Sub]) -> String {
@@ -253,7 +318,7 @@ pub fn parse_mpl2(text: &str) -> Vec<Sub> {
         out.push(Sub {
             start,
             end,
-            text: slash_lines_to_ass(body, '/'),
+            text: slash_lines_to_ass(body),
         });
     }
     out
@@ -266,17 +331,17 @@ pub fn write_mpl2(subs: &[Sub]) -> String {
             "[{}][{}]{}\n",
             (sub.start.ms() + 50) / 100,
             (sub.end.ms() + 50) / 100,
-            ass_to_slash_lines(&sub.text, "/")
+            ass_to_slash_lines(&sub.text)
         ));
     }
     s
 }
 
-/// `/` (MPL2) or `{y:i}` (MicroDVD per line) italics per `|`-separated line.
-fn slash_lines_to_ass(body: &str, italic_prefix: char) -> String {
+/// `/` (MPL2, TMP) italics per `|`-separated line.
+fn slash_lines_to_ass(body: &str) -> String {
     let mut runs = Vec::new();
     for (k, part) in body.split('|').enumerate() {
-        let (i, t) = match part.strip_prefix(italic_prefix) {
+        let (i, t) = match part.strip_prefix('/') {
             Some(t) => (true, t),
             None => (false, part),
         };
@@ -303,7 +368,7 @@ fn slash_lines_to_ass(body: &str, italic_prefix: char) -> String {
     runs_to_ass(&runs, None)
 }
 
-fn ass_to_slash_lines(text: &str, italic: &str) -> String {
+fn ass_to_slash_lines(text: &str) -> String {
     let (runs, _) = ass_to_runs(text);
     // per output line: italic if every non-empty run on it is italic
     let mut lines: Vec<(String, bool, bool)> = vec![(String::new(), true, false)];
@@ -322,7 +387,7 @@ fn ass_to_slash_lines(text: &str, italic: &str) -> String {
     }
     lines
         .into_iter()
-        .map(|(t, it, any)| if it && any { format!("{italic}{t}") } else { t })
+        .map(|(t, it, any)| if it && any { format!("/{t}") } else { t })
         .collect::<Vec<_>>()
         .join("|")
 }
@@ -384,6 +449,19 @@ pub fn parse_microdvd(text: &str, default_fps: &Framerate) -> (Vec<Sub>, Option<
         });
     }
     (out, fps_decl)
+}
+
+/// The control codes [`microdvd_to_ass`] takes off a line without reading them, for a message.
+pub(crate) fn microdvd_dropped_codes(text: &str) -> Vec<String> {
+    let found: Vec<String> = ["{P:", "{p:", "{O:", "{o:", "{H:", "{h:"]
+        .into_iter()
+        .filter(|code| text.contains(code))
+        .map(|code| format!("{code}}}"))
+        .collect();
+    if found.is_empty() {
+        return found;
+    }
+    vec![format!("the codes {}", found.join(", "))]
 }
 
 fn microdvd_to_ass(body: &str) -> String {
@@ -466,6 +544,65 @@ fn merge(g: &Fmt, l: &Fmt) -> Fmt {
     }
 }
 
+/// ASS text as MicroDVD's: every `|`-separated line under the control codes of its own that
+/// `microdvd_to_ass` reads. They cover whole lines, so what only a part of one has is left out.
+fn ass_to_microdvd(text: &str) -> String {
+    let (runs, _) = ass_to_runs(text);
+    // the text of each line, and what all of it shares
+    let mut lines: Vec<(String, Option<Fmt>)> = vec![Default::default()];
+    for r in &runs {
+        for (k, piece) in r.text.split('\n').enumerate() {
+            if k > 0 {
+                lines.push(Default::default());
+            }
+            let Some((line, shared)) = lines.last_mut() else {
+                continue;
+            };
+            line.push_str(piece);
+            if !piece.trim().is_empty() {
+                *shared = Some(match shared.take() {
+                    None => r.fmt.clone(),
+                    Some(f) => Fmt {
+                        i: f.i && r.fmt.i,
+                        b: f.b && r.fmt.b,
+                        u: f.u && r.fmt.u,
+                        s: f.s && r.fmt.s,
+                        color: f.color.filter(|c| r.fmt.color == Some(*c)),
+                        size: f.size.filter(|s| r.fmt.size == Some(*s)),
+                        face: f.face.filter(|n| r.fmt.face.as_ref() == Some(n)),
+                    },
+                });
+            }
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    for (k, (line, fmt)) in lines.into_iter().enumerate() {
+        if k > 0 {
+            out.push('|');
+        }
+        let fmt = fmt.unwrap_or_default();
+        let styles: Vec<&str> = [(fmt.i, "i"), (fmt.b, "b"), (fmt.u, "u"), (fmt.s, "s")]
+            .into_iter()
+            .filter_map(|(on, code)| on.then_some(code))
+            .collect();
+        if !styles.is_empty() {
+            out.push_str(&format!("{{y:{}}}", styles.join(",")));
+        }
+        if let Some(c) = fmt.color {
+            out.push_str(&format!("{{c:${:02X}{:02X}{:02X}}}", c.b, c.g, c.r));
+        }
+        // a `|` in the name would end the line
+        if let Some(f) = fmt.face.filter(|f| !f.contains('|')) {
+            out.push_str(&format!("{{f:{f}}}"));
+        }
+        if let Some(s) = fmt.size {
+            out.push_str(&format!("{{s:{}}}", fs_core::model::fmt_f64(s)));
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 /// The `{1}{1}fps` line is Aegisub's: for a constant rate only, to six places.
 pub fn write_microdvd(subs: &[Sub], fr: &Framerate, declare_fps: bool) -> String {
     let mut s = String::new();
@@ -477,7 +614,7 @@ pub fn write_microdvd(subs: &[Sub], fr: &Framerate, declare_fps: bool) -> String
     for sub in subs {
         let sf = fr.frame_at_time(sub.start.ms(), TimeType::Start);
         let ef = fr.frame_at_time(sub.end.ms(), TimeType::End);
-        let body = ass_to_slash_lines(&sub.text, "{y:i}");
+        let body = ass_to_microdvd(&sub.text);
         s.push_str(&format!("{{{sf}}}{{{ef}}}{body}\n"));
     }
     s
@@ -509,7 +646,7 @@ pub(crate) fn tmp_line(l: &str) -> Option<(Time, &str)> {
 pub fn parse_tmp(text: &str, max_duration: Time) -> Vec<Sub> {
     let starts: Vec<(Time, String)> = lines_of(text)
         .filter_map(tmp_line)
-        .map(|(t, body)| (t, slash_lines_to_ass(body, '/')))
+        .map(|(t, body)| (t, slash_lines_to_ass(body)))
         .collect();
     let mut out = Vec::new();
     for k in 0..starts.len() {
@@ -537,7 +674,7 @@ pub fn write_tmp(subs: &[Sub]) -> String {
             t / 3600,
             (t / 60) % 60,
             t % 60,
-            ass_to_slash_lines(&sub.text, "/")
+            ass_to_slash_lines(&sub.text)
         ));
         // TMP has no end times: emit an empty line when there is a gap
         let gap_end = subs.get(k + 1).map(|n| n.start).unwrap_or(Time(i64::MAX));
@@ -673,6 +810,37 @@ mod tests {
             write_microdvd(&subs[..1], &vfr, true),
             "{30}{60}{y:i}Hej|ty\n"
         );
+    }
+
+    /// Every code the reader understands is written back, on the lines it covers.
+    #[test]
+    fn microdvd_control_codes() {
+        let fr = Framerate::from_fps(25.0).unwrap();
+        let written = |body: &str| {
+            let (subs, _) = parse_microdvd(&format!("{{25}}{{50}}{body}\n"), &fr);
+            let out = write_microdvd(&subs, &fr, false);
+            // and reads back the same
+            assert_eq!(parse_microdvd(&out, &fr).0, subs, "{body}");
+            out["{25}{50}".len()..].trim_end().to_string()
+        };
+        for body in [
+            "{y:b}{c:$0000FF}red bold|{c:$0000FF}{f:Arial}{s:20}it",
+            "{y:i,b,u,s}all|none",
+            "{y:i}a||{y:i}b",
+        ] {
+            assert_eq!(written(body), body);
+        }
+        assert_eq!(
+            written("{C:$0000FF}{y:b}red bold|{y:i}it"),
+            "{y:b}{c:$0000FF}red bold|{y:i}{c:$0000FF}it"
+        );
+        // a part of a line cannot have its own
+        let part = Sub {
+            start: Time(1000),
+            end: Time(2000),
+            text: r"{\b1}a {\c&H0000FF&}b".into(),
+        };
+        assert!(write_microdvd(&[part], &fr, false).ends_with("}{y:b}a b\n"));
     }
 
     #[test]

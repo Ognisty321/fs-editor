@@ -38,7 +38,7 @@ private:
     // down (2) or to the bottom (3)
     void moveStyles(bool storage, int type);
     // Kainote: a style replaces one of the same name only when the user says so
-    std::vector<fsb::StyleData> askOverwrite(const std::vector<fsb::StyleData> &chosen, const QStringList &taken);
+    std::vector<fsb::StyleData> askOverwrite(const std::vector<fsb::StyleData> &chosen, QStringList taken);
     void reload(); // the selections kept, by name
     void loadCatalog();
     void saveCatalog();

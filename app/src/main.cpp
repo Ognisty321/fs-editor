@@ -39,7 +39,9 @@
 #include <QToolTip>
 #include <QPainter>
 #include <QProxyStyle>
+#include <QStyleOptionFrame>
 #include <QStyleOptionSlider>
+#include <QStyleOptionToolButton>
 #include <QTranslator>
 #include <QUrl>
 #include <QWheelEvent>
@@ -176,19 +178,48 @@ static LONG WINAPI crashHandler(EXCEPTION_POINTERS *ep) {
 }
 #endif
 
-// The program's widget style: the platform's, with scroll bars that keep their width. The Windows 11
+// The program's widget style: the platform's, with quieter group box frames and checked tool buttons
+// (a solid accent fill hid their coloured icons), and scroll bars that keep their width. The Windows 11
 // style draws a scroll bar as a two-pixel line and gives it its full width and its arrows only while
 // the pointer is over it; here it is drawn that way all the time. Other styles are left as they are.
 class ProgramStyle final : public QProxyStyle {
 public:
     void drawComplexControl(ComplexControl cc, const QStyleOptionComplex *opt, QPainter *p,
                             const QWidget *w) const override {
+        if (const auto *tb = cc == CC_ToolButton ? qstyleoption_cast<const QStyleOptionToolButton *>(opt) : nullptr;
+            tb && (tb->state & State_On) && (tb->state & State_AutoRaise)) {
+            const QRectF r = QRectF(tb->rect).adjusted(1, 1, -1, -1);
+            const bool dark = tb->palette.color(QPalette::Window).lightness() < 128;
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(dark ? QColor(255, 255, 255, 41) : QColor(0, 0, 0, 31));
+            p->drawRoundedRect(r, 4, 4);
+            p->setBrush(tb->palette.color(QPalette::Accent));
+            p->drawRoundedRect(QRectF(r.left() + 5, r.bottom() - 2, r.width() - 10, 2), 1, 1);
+            p->restore();
+            QStyleOptionToolButton o = *tb;
+            o.state &= ~State_On;
+            return QProxyStyle::drawComplexControl(cc, &o, p, w);
+        }
         const auto *bar = cc == CC_ScrollBar ? qstyleoption_cast<const QStyleOptionSlider *>(opt) : nullptr;
         if (!bar || (bar->state & State_MouseOver) || !narrowsScrollBars())
             return QProxyStyle::drawComplexControl(cc, opt, p, w);
         QStyleOptionSlider o = *bar;
         o.state |= State_MouseOver;
         QProxyStyle::drawComplexControl(cc, &o, p, w);
+    }
+    void drawPrimitive(PrimitiveElement pe, const QStyleOption *opt, QPainter *p, const QWidget *w) const override {
+        const auto *frame = pe == PE_FrameGroupBox ? qstyleoption_cast<const QStyleOptionFrame *>(opt) : nullptr;
+        if (!frame || (frame->features & QStyleOptionFrame::Flat)) return QProxyStyle::drawPrimitive(pe, opt, p, w);
+        QColor line = frame->palette.color(QPalette::WindowText);
+        line.setAlpha(46);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(line);
+        p->setBrush(Qt::NoBrush);
+        p->drawRoundedRect(QRectF(frame->rect).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+        p->restore();
     }
 
 private:
@@ -326,7 +357,9 @@ int main(int argc, char **argv) {
     const bool left = QFileInfo::exists(running.fileName());
     const bool crashed = running.tryLock(0) && left && !smoke &&
                          !QDir(autosaveDir()).entryList({"*.AUTOSAVE.ass"}, QDir::Files).isEmpty();
-    const QStringList files = app.arguments().mid(1);
+    // absolute: a script's folder is told to the macros, and the working directory may change
+    QStringList files = app.arguments().mid(1);
+    for (QString &f : files) f = QFileInfo(f).absoluteFilePath();
     // from the event loop: opening may ask a question (subtitles inside a video)
     QTimer::singleShot(0, &w, [&w, files, crashed] {
         if (crashed && QMessageBox::question(&w, "FS Editor",

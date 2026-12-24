@@ -3,6 +3,7 @@
 //! `FSED_FUZZ_ITERS=n` runs n mutations per file, big files included (default 50, files
 //! under 64 kB).
 
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -545,6 +546,7 @@ fn exercise(bytes: &[u8], ext: Option<&str>) {
         ] {
             let _ = save_bytes(&l.doc, f, &SaveOptions::default());
         }
+        let _ = fs_formats::lost_on_save(bytes, &l, &SaveOptions::default());
         exercise_doc(l.doc, format.is_none());
     }
 }
@@ -573,39 +575,53 @@ fn mutated_inputs_do_not_panic() {
         .ok()
         .and_then(|s| s.parse().ok());
     let iters = set.unwrap_or(50);
-    let mut failures = Vec::new();
-    // the hook keeps the panic's location and message (the payload alone has no location)
-    static LAST: Mutex<String> = Mutex::new(String::new());
+    // the hook keeps the panic's location and message (the payload alone has no location), for the
+    // thread it happened on
+    thread_local!(static LAST: RefCell<String> = const { RefCell::new(String::new()) });
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = info.to_string().replace('\n', " ")
+        LAST.set(info.to_string().replace('\n', " "));
     }));
-    for path in corpus() {
+    // the inputs in one fixed order, each made when a thread is free for it
+    let files = corpus().into_iter().filter_map(|path| {
         let src = std::fs::read(&path).unwrap();
         // the big real scripts of corpus-local take seconds per mutation: only when asked
-        if src.len() > if set.is_some() { 2_000_000 } else { 64_000 } {
-            continue;
-        }
-        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_owned);
+        let small = src.len() <= if set.is_some() { 2_000_000 } else { 64_000 };
+        small.then_some((path, src))
+    });
+    let inputs = Mutex::new(files.enumerate().flat_map(|(n, (path, src))| {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ src.len() as u64);
-        for i in 0..iters {
-            let m = mutate(&src, &mut rng);
-            if catch_unwind(AssertUnwindSafe(|| exercise(&m, ext.as_deref()))).is_err() {
-                let msg = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let out = std::env::temp_dir().join(format!(
-                    "fsed-fuzz-{}-{i}",
-                    path.file_name().unwrap().to_string_lossy()
-                ));
-                let _ = std::fs::write(&out, &m);
-                failures.push(format!(
-                    "{}: {msg} (input: {})",
-                    path.display(),
-                    out.display()
-                ));
-            }
+        (0..iters).map(move |i| ((n, i), path.clone(), mutate(&src, &mut rng)))
+    }));
+    let failures = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let next = inputs.lock().unwrap().next();
+                    let Some((at, path, m)) = next else { break };
+                    let ext = path.extension().and_then(|e| e.to_str());
+                    if catch_unwind(AssertUnwindSafe(|| exercise(&m, ext))).is_ok() {
+                        continue;
+                    }
+                    let msg = LAST.take();
+                    let out = std::env::temp_dir().join(format!(
+                        "fsed-fuzz-{}-{}",
+                        path.file_name().unwrap().to_string_lossy(),
+                        at.1
+                    ));
+                    let _ = std::fs::write(&out, &m);
+                    let failure = format!("{}: {msg} (input: {})", path.display(), out.display());
+                    failures.lock().unwrap().push((at, failure));
+                }
+            });
         }
-    }
+    });
     std::panic::set_hook(hook);
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
+    let failures: Vec<String> = failures.into_iter().map(|f| f.1).collect();
     assert!(
         failures.is_empty(),
         "{} panics:\n{}",

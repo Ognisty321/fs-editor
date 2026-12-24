@@ -6,6 +6,31 @@
 
 use fs_core::Style;
 
+/// The sizes a run has asked for already. karaskel measures every line, its syllables and its
+/// furigana for every template, most of them the same few texts.
+#[derive(Default)]
+pub struct Measured(std::collections::HashMap<Vec<u8>, (f64, f64, f64, f64)>);
+
+impl Measured {
+    /// Past this many it starts over: a script that never asks for the same twice.
+    const MOST: usize = 1 << 16;
+
+    pub fn get(&self, key: &[u8]) -> Option<(f64, f64, f64, f64)> {
+        self.0.get(key).copied()
+    }
+
+    pub fn put(&mut self, key: Vec<u8>, size: (f64, f64, f64, f64)) {
+        if self.0.len() >= Self::MOST {
+            self.0.clear();
+        }
+        self.0.insert(key, size);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// `(width, height, descent, external leading)` in script pixels.
 pub fn text_extents(style: &Style, text: &str) -> (f64, f64, f64, f64) {
     let (w, h, d, e) = measure(style, text);

@@ -290,18 +290,21 @@ fn mark_drawings(s: &[u8], t: &mut Vec<Token>) {
         pos += len;
         i += 1;
     }
-    let mut i = last;
-    while i < t.len() {
-        if !matches!(t[i].ty, KaraokeTemplate | KaraokeVariable | LineBreak) {
-            t[i].ty = if drawing { DrawingFull } else { Text };
-            if i > 0 && t[i - 1].ty == t[i].ty {
-                t[i - 1].len += t[i].len;
-                t.remove(i);
+    // the rest is one run of text, joined in place: a long clip nothing closes is all here
+    let mut end = last;
+    for i in last..t.len() {
+        let mut k = t[i];
+        if !matches!(k.ty, KaraokeTemplate | KaraokeVariable | LineBreak) {
+            k.ty = if drawing { DrawingFull } else { Text };
+            if end > 0 && t[end - 1].ty == k.ty {
+                t[end - 1].len += k.len;
                 continue;
             }
         }
-        i += 1;
+        t[end] = k;
+        end += 1;
     }
+    t.truncate(end);
 }
 
 /// A drawing split at its spaces, each word labelled: a command, a coordinate (of a curve's
@@ -681,6 +684,17 @@ mod tests {
             true,
             &[(KaraokeTemplate, 3), (Normal, 1), (KaraokeTemplate, 3)],
         );
+    }
+
+    #[test]
+    fn a_long_clip_nothing_closes_is_quick() {
+        let text = format!("{{\\i1}}a{{\\clip(m 0 0 l{}", " 12 34".repeat(50_000));
+        let started = std::time::Instant::now();
+        let runs = highlight(&text, false);
+        // joined one by one from the front this took most of a minute
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(runs.last(), Some(&(Normal, text.len() - 5)));
+        assert_eq!(runs.iter().map(|r| r.1).sum::<usize>(), text.len());
     }
 
     #[test]

@@ -20,6 +20,7 @@
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QStyleOptionComboBox>
 #include <QSettings>
 #include <QToolTip>
 #include <QToolButton>
@@ -88,6 +89,23 @@ void Drawing::startWithMove() {
     if (!cmds.empty() && cmds[0].type != 'm') cmds[0] = {'m', {cmds[0].pts.back()}};
 }
 
+void Drawing::remove(const std::set<std::pair<int, int>> &points) {
+    for (auto h = points.rbegin(); h != points.rend();) { // a command's last point first
+        const int i = h->first;
+        Cmd &c = cmds[size_t(i)];
+        if (c.type == 'b' && c.pts.size() == 3 && h->second < 2) c = {'l', {c.pts.back()}};
+        else {
+            const bool start = c.type == 'm';
+            cmds.erase(cmds.begin() + i);
+            // a later figure keeps to itself: its next point starts it, as Aegisub's spline does
+            while (start && i < int(cmds.size()) && cmds[size_t(i)].pts.empty()) cmds.erase(cmds.begin() + i);
+            if (start && i < int(cmds.size()) && cmds[size_t(i)].type != 'm') cmds[size_t(i)] = {'m', {cmds[size_t(i)].pts.back()}};
+        }
+        while (h != points.rend() && h->first == i) ++h;
+    }
+    startWithMove();
+}
+
 std::vector<std::pair<int, int>> Drawing::handles() const {
     std::vector<std::pair<int, int>> h;
     for (int i = 0; i < int(cmds.size()); ++i)
@@ -120,6 +138,12 @@ QRectF Drawing::bounds() const {
 }
 
 // ---- tools --------------------------------------------------------------------
+
+void ElideCombo::initStyleOption(QStyleOptionComboBox *o) const {
+    QComboBox::initStyleOption(o);
+    const QRect field = style()->subControlRect(QStyle::CC_ComboBox, o, QStyle::SC_ComboBoxEditField, this);
+    o->currentText = o->fontMetrics.elidedText(o->currentText, Qt::ElideRight, field.width() - 4);
+}
 
 namespace {
 const QColor kShadow(0, 0, 0, 160);
@@ -182,7 +206,8 @@ static const ToolInfo kTools[] = {
     {"toolVClip", "scissors", QT_TRANSLATE_NOOP("VisualTools", "Vector clipping")},
     {"toolDraw", "vector-bezier", QT_TRANSLATE_NOOP("VisualTools", "Vector drawing")},
     {"toolShifter", "arrows-move", QT_TRANSLATE_NOOP("VisualTools", "Position shifter")},
-    {"toolAllTags", "typography", QT_TRANSLATE_NOOP("VisualTools", "All tags: sliders over the video; Shift+wheel picks the tag, right-drag moves the sliders")},
+    {"toolAllTags", "typography", QT_TRANSLATE_NOOP("VisualTools", "All tags"),
+     QT_TRANSLATE_NOOP("VisualTools", "Sliders over the video; Shift+wheel picks the tag, right-drag moves the sliders")},
 };
 static_assert(std::size(kTools) == VisualTools::ToolCount);
 
@@ -197,7 +222,7 @@ QWidget *VisualTools::toolRow(QWidget *parent) {
     for (int t = 0; t < ToolCount; ++t) {
         auto *b = new QToolButton(row);
         b->setIcon(icon(kTools[t].icon, QColor(t == AllTags ? 0xf2665c : t >= 6 && t <= 8 ? 0xb48cff : 0x4aa3ff)));
-        b->setToolTip(tr(kTools[t].name));
+        b->setToolTip(kTools[t].tip ? tr(kTools[t].name) + "\n" + tr(kTools[t].tip) : tr(kTools[t].name));
         b->setCheckable(true);
         b->setAutoRaise(true);
         b->setFixedSize(26, 26);
@@ -240,7 +265,12 @@ QWidget *VisualTools::toolRow(QWidget *parent) {
         apply(clipTag());
     });
     vh->addWidget(invert);
-    m_shapeBox = new QComboBox(vec);
+    m_shapeBox = new ElideCombo(vec);
+    // four letters at the least and the width left over: asking for its longest name it was squeezed to one
+    m_shapeBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_shapeBox->setMinimumContentsLength(4);
+    m_shapeBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_shapeBox->setMaximumWidth(24 * m_shapeBox->fontMetrics().averageCharWidth());
     m_shapeBox->setToolTip(tr("Ready shape: pick one, then drag a rectangle on the video (Shift keeps it square)"));
     // the ready shapes, then the saved ones by name
     const int ready = 1 + int(std::size(kShapes));
@@ -259,7 +289,7 @@ QWidget *VisualTools::toolRow(QWidget *parent) {
     });
     m_shapeBox->setCurrentIndex(QSettings().value("visual/shape", 0).toInt());
     drop->setEnabled(m_shapeBox->currentIndex() >= ready);
-    vh->addWidget(m_shapeBox);
+    vh->addWidget(m_shapeBox, 1);
     // Kainote's "Get shape from line": the line's drawing (or vector clip) joins the shapes, fitted
     // into the same 0..100 box with its proportions kept
     keep->setIcon(icon("device-floppy", QColor(0xb48cff)));
@@ -583,14 +613,18 @@ void VisualTools::reload() {
     auto *tab = m_box->tab();
     const int row = tab->active();
     m_valid = row >= 0 && size_t(row) < tab->s().row_count() && m_box->hasVideo();
-    if (!m_valid) return;
+    if (!m_valid) {
+        m_trackPts = 0;
+        return;
+    }
     m_v = tab->s().visual(size_t(row));
     const auto r = tab->s().row(size_t(row));
     m_first = r.comment ? 0 : m_box->frameAtStart(r.start);
     m_last = r.comment ? -1 : m_box->frameAtEnd(r.end);
     if (m_drag) return; // keep the vector and its frame stable while dragging
     if (row != m_vecRow) m_vecSel.clear();
-    if (row != m_trackRow) m_trackPts = 0; // the points belong to the line they were set for
+    m_marks.clear();
+    followTrack();
     if (m_tool == AllTags) hydraValues();
     m_vecRow = row;
     if (m_tool == VClip)
@@ -615,28 +649,91 @@ QPointF VisualTools::toVec(QPointF sp) const {
     return m_tool == VClip ? sp * std::pow(2.0, std::max(1, m_v.clip_scale) - 1) : scriptToDraw(sp);
 }
 
-std::vector<std::pair<size_t, QPointF>> VisualTools::others() const {
-    std::vector<std::pair<size_t, QPointF>> out;
+std::vector<VisualTools::LineMarks> VisualTools::others() const {
+    std::vector<LineMarks> out;
     auto *tab = m_box->tab();
-    if (m_tool != Pos || !m_box->hasVideo()) return out;
-    for (size_t r : tab->s().rows_at(m_box->time()))
-        if (int(r) != tab->active() && tab->isSelected(r)) {
+    if ((m_tool != Pos && (m_tool != Move || m_track)) || !m_box->hasVideo()) return out;
+    auto rows = fs::vec(tab->s().rows_at(m_box->time()));
+    const int active = tab->active();
+    // a rectangle may start anywhere, on another line's handle too
+    const bool selectedOnly = m_tool == Pos && (m_posWhat & 1);
+    std::erase_if(rows, [&](size_t r) { return int(r) == active || (selectedOnly && !tab->isSelected(r)); });
+    // typesetting has hundreds of lines on a frame: the selected ones and those next to the active one do
+    constexpr size_t kMost = 200;
+    if (rows.size() > kMost) {
+        const auto rank = [&](size_t r) { return std::pair(!tab->isSelected(r), std::abs(int(r) - active)); };
+        std::ranges::nth_element(rows, rows.begin() + kMost, {}, rank);
+        rows.resize(kMost);
+    }
+    if (const quint64 gen = tab->s().generation(); gen != m_marksGen) {
+        // a drag changes the lines it moves and no other
+        if (m_drag) std::erase_if(m_marks, [tab](const auto &m) { return tab->isSelected(m.first); });
+        else m_marks.clear();
+        m_marksGen = gen;
+    }
+    out.reserve(rows.size());
+    for (size_t r : rows) {
+        auto it = m_marks.find(r);
+        if (it == m_marks.end()) {
             const auto v = tab->s().visual(r);
-            out.emplace_back(r, w({v.x, v.y}));
+            it = m_marks.emplace(r, LineMarks{r, false, v.has_move, v.has_org, {v.x, v.y}, {v.x2, v.y2}, {v.org_x, v.org_y}}).first;
         }
+        out.push_back(it->second);
+        out.back().selected = tab->isSelected(r);
+    }
     return out;
+}
+
+void VisualTools::pick(const QMouseEvent *e) {
+    auto *tab = m_box->tab();
+    const int active = tab->active();
+    const bool rect = m_tool == Pos && (m_posWhat & 1);
+    int hit = -1;
+    double best = 7;
+    const auto over = [&](int row, QPointF script) {
+        if (const double d = QLineF(w(script), e->position()).length(); d <= best) best = d, hit = row;
+    };
+    // the active line's own handles first: lines in layers lie on each other
+    if (shown()) {
+        over(active, {m_v.x, m_v.y});
+        if (m_tool == Move) over(active, {m_v.x2, m_v.y2});
+        if (m_v.has_org && !rect) over(active, {m_v.org_x, m_v.org_y});
+    }
+    if (hit < 0)
+        for (const LineMarks &m : others()) {
+            over(int(m.row), m.pos);
+            if (!m.selected || rect) continue; // only its place is drawn
+            if (m_tool == Move && m.hasMove) over(int(m.row), m.end);
+            if (m.hasOrg) over(int(m.row), m.org);
+        }
+    if (hit < 0) return;
+    const bool ctrl = e->modifiers() & Qt::ControlModifier, was = tab->isSelected(size_t(hit));
+    // the video stays on this frame
+    if (rect || was || ctrl) {
+        if (!was && !rect) tab->toggleSelected(size_t(hit));
+        if (hit != active) tab->setActive(hit, false, false);
+    } else {
+        tab->setActive(hit, true, false);
+    }
+    if (rect || !was) return;
+    m_clickRow = hit;
+    m_clickCtrl = ctrl;
 }
 
 bool VisualTools::shown() const {
     return m_valid && m_box->frame() >= m_first && m_box->frame() <= m_last;
 }
 
-void VisualTools::grabLines() {
+std::vector<size_t> VisualTools::dragRows() const {
     auto *tab = m_box->tab();
-    m_rows = tab->selection();
-    if (std::find(m_rows.begin(), m_rows.end(), size_t(tab->active())) == m_rows.end()) m_rows = {size_t(tab->active())};
+    const size_t active = size_t(tab->active());
+    return tab->isSelected(active) ? tab->selection() : std::vector<size_t>{active};
+}
+
+void VisualTools::grabLines() {
+    m_rows = dragRows();
     m_starts.clear();
-    for (size_t r : m_rows) m_starts.push_back(tab->s().visual(r));
+    for (size_t r : m_rows) m_starts.push_back(m_box->tab()->s().visual(r));
 }
 
 // Aegisub's drag tool moves a line whole: \pos (a line without one gets it), both \move points and
@@ -654,6 +751,21 @@ void VisualTools::moveLines(QPointF d) {
     auto *tab = m_box->tab();
     const auto t = fs::rvec(tags);
     tab->s().set_each_tags(fs::slice(m_rows), {t.data(), t.size()}, fs::Utf8(m_amend));
+    tab->changed(TabPanel::FromVideo);
+}
+
+void VisualTools::moveOrgs(QPointF d, bool all) {
+    std::vector<size_t> rows;
+    QStringList tags;
+    for (size_t k = 0; k < m_rows.size(); ++k) {
+        const auto &v = m_starts[k];
+        if (!all && !v.has_org) continue;
+        rows.push_back(m_rows[k]);
+        tags << QString("\\org(%1,%2)").arg(n2(v.org_x + d.x()), n2(v.org_y + d.y()));
+    }
+    auto *tab = m_box->tab();
+    const auto t = fs::rvec(tags);
+    tab->s().set_each_tags(fs::slice(rows), {t.data(), t.size()}, fs::Utf8(m_amend));
     tab->changed(TabPanel::FromVideo);
 }
 
@@ -676,6 +788,37 @@ void VisualTools::apply(const QString &tags, bool allSelected) {
 static std::pair<qint64, qint64> moveTimes(const fsb::Visual &v, const fsb::Row &r) {
     if (v.t1 <= 0 && v.t2 <= 0) return {0, r.end - r.start};
     return {v.t1, v.t2};
+}
+
+void VisualTools::moveEnds(QPointF start, QPointF end, qint64 startBy, qint64 endBy) {
+    auto *tab = m_box->tab();
+    // the active line gets a \move when it has none, and the others with it; dragging the one it has
+    // leaves a standing line standing (Aegisub)
+    const auto active = std::ranges::find(m_rows, size_t(tab->active()));
+    const bool keep = active != m_rows.end() && m_starts[size_t(active - m_rows.begin())].has_move;
+    std::vector<size_t> rows;
+    QStringList tags;
+    for (size_t k = 0; k < m_rows.size(); ++k) {
+        const auto &v = m_starts[k];
+        if (keep && !v.has_move) {
+            if (m_drag == 2) continue; // no end to move
+            rows.push_back(m_rows[k]);
+            tags << QString("\\pos(%1,%2)").arg(n2(v.x + start.x()), n2(v.y + start.y()));
+            continue;
+        }
+        rows.push_back(m_rows[k]);
+        qint64 t1 = v.t1, t2 = v.t2;
+        if (v.has_move && (startBy || endBy)) {
+            std::tie(t1, t2) = moveTimes(v, tab->s().row(m_rows[k]));
+            t1 += startBy;
+            t2 += endBy;
+        }
+        tags << QString("\\move(%1,%2,%3,%4").arg(n2(v.x + start.x()), n2(v.y + start.y()), n2(v.x2 + end.x()), n2(v.y2 + end.y())) +
+                    (t2 > t1 ? QString(",%1,%2").arg(t1).arg(t2) : QString()) + ")";
+    }
+    const auto t = fs::rvec(tags);
+    tab->s().set_each_tags(fs::slice(rows), {t.data(), t.size()}, fs::Utf8(m_amend));
+    tab->changed(TabPanel::FromVideo);
 }
 
 void VisualTools::toggleMove() {
@@ -761,13 +904,13 @@ double VisualTools::snapped(int i, double v) const {
 // from where it was at T1, over its own \move times (the whole line without them)
 void VisualTools::writeTrack() {
     const double dt = double(m_trackT[1] - m_trackT[0]);
-    if (dt == 0 || m_rows.empty()) return;
+    if (dt == 0 || m_trackRows.empty()) return;
     const QPointF v = (m_trackP[1] - m_trackP[0]) / dt;
     auto &s = m_box->tab()->s();
     QStringList tags;
-    for (size_t k = 0; k < m_rows.size(); ++k) {
-        const fsb::Visual &st = m_starts[k];
-        const fsb::Row r = s.row(m_rows[k]);
+    for (size_t k = 0; k < m_trackRows.size(); ++k) {
+        const fsb::Visual &st = m_trackStarts[k];
+        const fsb::Row r = s.row(m_trackRows[k]);
         const auto [t1, t2] = moveTimes(st, r);
         QPointF at(st.x, st.y);
         if (st.has_move) {
@@ -778,8 +921,25 @@ void VisualTools::writeTrack() {
         tags << QString("\\move(%1,%2,%3,%4,%5,%6)").arg(n2(a.x()), n2(a.y()), n2(b.x()), n2(b.y())).arg(t1).arg(t2);
     }
     const auto t = fs::rvec(tags);
-    s.set_each_tags(fs::slice(m_rows), {t.data(), t.size()}, fs::Utf8(m_amend)); // one step a drag
+    s.set_each_tags(fs::slice(m_trackRows), {t.data(), t.size()}, fs::Utf8(m_amend)); // one step a drag
     m_box->tab()->changed(TabPanel::FromVideo);
+}
+
+void VisualTools::followTrack() {
+    if (!m_trackPts) return;
+    auto *tab = m_box->tab();
+    auto &s = tab->s();
+    const auto rows = dragRows();
+    const auto ids = [&s](const std::vector<size_t> &of) {
+        const auto v = s.row_ids(fs::slice(of));
+        return std::vector<uint64_t>(v.begin(), v.end());
+    };
+    // the second point wrote a step: with no step to undo or redo this is another file, its ids the same
+    const bool other = m_trackPts == 2 && s.undo_description().empty() && s.redo_description().empty();
+    if (other || ids({size_t(tab->active())}) != std::vector<uint64_t>{m_trackId} ||
+        (m_trackPts == 2 && ids(rows) != m_trackIds))
+        m_trackPts = 0;
+    else m_trackRows = rows; // lines added or removed before them move them
 }
 
 void VisualTools::grabTexts() {
@@ -906,7 +1066,8 @@ QString VisualTools::clipTag() const {
         return QString("\\%1(%2,%3,%4,%5)").arg(name).arg(qRound(m_v.clip_x1)).arg(qRound(m_v.clip_y1))
             .arg(qRound(m_v.clip_x2)).arg(qRound(m_v.clip_y2));
     const QString scale = m_v.clip_scale > 1 ? QString::number(m_v.clip_scale) + "," : QString();
-    return QString("\\%1(%2%3)").arg(name, scale, m_vec.toString());
+    // m_vec is the line's clip only while the vector clip tool edits it
+    return QString("\\%1(%2%3)").arg(name, scale, m_tool == VClip ? m_vec.toString() : fs::q(m_v.clip_drawing));
 }
 
 void VisualTools::writeRectClip() {
@@ -1012,7 +1173,7 @@ void VisualTools::paint(QPainter &p) {
     const QRectF d = m_box->view()->displayRect();
     if (m_tool == Pointer) {
         const QPointF m = m_box->view()->mapFromGlobal(QCursor::pos()).toPointF();
-        if (!d.contains(m)) return;
+        if (!d.contains(m) || m_box->view()->cursor().shape() == Qt::BlankCursor) return;
         line(p, {d.left(), m.y()}, {d.right(), m.y()}, QColor(255, 255, 255, 120), Qt::DashLine);
         line(p, {m.x(), d.top()}, {m.x(), d.bottom()}, QColor(255, 255, 255, 120), Qt::DashLine);
         // Aegisub's cross: Shift reads from the right and bottom edges, and a video shown bigger than
@@ -1031,12 +1192,30 @@ void VisualTools::paint(QPainter &p) {
         p.drawText(m + QPointF(8, -8), t);
         return;
     }
-    // the other selected lines on this frame (Kainote), a click makes one the active line (Aegisub)
+    // the other lines on this frame, a click picks one (Aegisub): the selected ones, which a drag
+    // takes along, stand out and show their other handles too
     const auto oth = others();
-    for (const auto &o : oth) handle(p, o.second, true, lineColor());
+    bool along = false;
+    for (const LineMarks &o : oth) {
+        const QPointF at = w(o.pos);
+        if (!o.selected) {
+            handle(p, at, true, QColor(255, 255, 255, 140));
+            continue;
+        }
+        along = true;
+        if (m_tool == Move && o.hasMove) {
+            line(p, at, w(o.end));
+            handle(p, w(o.end), true, accentColor());
+        }
+        if (o.hasOrg && !(m_tool == Pos && (m_posWhat & 1))) {
+            line(p, at, w(o.org), QColor(255, 255, 255, 100), Qt::DotLine);
+            handle(p, w(o.org), false, accentColor());
+        }
+        handle(p, at, true, lineColor());
+    }
     if (!shown()) {
         // why the tool does nothing (Kainote, which can turn it off)
-        if (m_valid && oth.empty() && !QSettings().value("video/visualWarningsOff", false).toBool()) {
+        if (m_valid && !along && !QSettings().value("video/visualWarningsOff", false).toBool()) {
             const bool comment = m_box->tab()->s().row(size_t(m_box->tab()->active())).comment;
             const QString t = comment ? tr("The visual tools do not work on comments")
                                       : tr("The line is not visible on this frame\nor lasts no time");
@@ -1088,6 +1267,11 @@ void VisualTools::paint(QPainter &p) {
         }
     }
     const QPointF pos = w({m_v.x, m_v.y});
+    if (m_v.has_org && ((m_tool == Pos && !(m_posWhat & 1)) || (m_tool == Move && !m_track))) {
+        const QPointF org = w({m_v.org_x, m_v.org_y});
+        line(p, org, pos, QColor(255, 255, 255, 100), Qt::DotLine);
+        handle(p, org, false, accentColor());
+    }
     switch (m_tool) {
     case Pos:
     case Shifter:
@@ -1290,12 +1474,8 @@ bool VisualTools::press(QMouseEvent *e) {
         }
         return true;
     }
-    if (m_tool == Pos && e->button() == Qt::LeftButton && !(shown() && near(w({m_v.x, m_v.y}), e->position())))
-        for (const auto &[r, at] : others())
-            if (near(at, e->position())) {
-                tab->setActive(int(r), false, false); // reloads m_v; the video stays on this frame
-                break;
-            }
+    m_clickRow = -1;
+    if ((m_tool == Pos || (m_tool == Move && !m_track)) && e->button() == Qt::LeftButton) pick(e); // reloads m_v
     if (!shown()) return false;
     m_button = e->button();
     m_pressW = e->position();
@@ -1303,6 +1483,9 @@ bool VisualTools::press(QMouseEvent *e) {
     m_start = m_v;
     m_amend = QString("visual-%1").arg(++m_dragId);
     m_drag = 1;
+    // the \org handle, under the line's own place when both are there (Aegisub)
+    const bool onOrg = m_button == Qt::LeftButton && m_v.has_org && near(w({m_v.org_x, m_v.org_y}), m_pressW) &&
+                       !near(w({m_v.x, m_v.y}), m_pressW);
     switch (m_tool) {
     case Pos:
         if (m_posWhat & 1) {
@@ -1314,10 +1497,12 @@ bool VisualTools::press(QMouseEvent *e) {
             return true;
         }
         grabLines();
+        if (onOrg) m_drag = 5;
         break;
     case Move:
         if (m_track) {
             m_drag = 0;
+            followTrack(); // the selection may have changed since
             if (m_button == Qt::RightButton) m_trackPts = 0;
             else if (m_trackPts && near(w(m_trackP[0]), m_pressW, 8)) m_drag = 40;
             else if (m_trackPts == 2 && near(w(m_trackP[1]), m_pressW, 8)) m_drag = 41;
@@ -1325,7 +1510,7 @@ bool VisualTools::press(QMouseEvent *e) {
                 m_trackP[0] = m_pressS;
                 m_trackT[0] = m_box->time();
                 m_trackPts = 1;
-                m_trackRow = tab->active();
+                m_trackId = tab->s().row_ids(fs::slice({size_t(tab->active())}))[0];
             } else if (m_trackPts == 1) {
                 if (m_box->time() == m_trackT[0]) {
                     QToolTip::showText(e->globalPosition().toPoint(),
@@ -1341,12 +1526,20 @@ bool VisualTools::press(QMouseEvent *e) {
                 m_trackT[1] = m_box->time();
                 m_trackPts = 2;
                 grabLines();
+                m_trackRows = m_rows;
+                m_trackStarts = m_starts;
+                const auto ids = tab->s().row_ids(fs::slice(m_trackRows));
+                m_trackIds.assign(ids.begin(), ids.end());
                 writeTrack();
             }
             m_box->view()->updateOverlay();
             return true;
         }
-        if (m_button == Qt::RightButton) m_drag = 2;
+        grabLines();
+        if (m_button == Qt::RightButton || (m_button == Qt::LeftButton && m_v.has_move && near(w({m_v.x2, m_v.y2}), m_pressW) &&
+                                            !near(w({m_v.x, m_v.y}), m_pressW)))
+            m_drag = 2;
+        else if (onOrg) m_drag = 5;
         break;
     case Scale:
         if (m_scaleWhat & 64) {
@@ -1409,8 +1602,8 @@ bool VisualTools::press(QMouseEvent *e) {
         if (m_vecMode == VecDelete) {
             m_drag = 0;
             if (h < 0) return false;
-            m_vec.cmds.erase(m_vec.cmds.begin() + hs[h].first);
-            m_vec.startWithMove();
+            m_vec.remove({hs[h]});
+            m_vecSel.clear();
             writeVector();
             return true;
         }
@@ -1540,6 +1733,10 @@ bool VisualTools::move(QMouseEvent *e) {
             m_box->view()->updateOverlay();
             break;
         }
+        if (m_drag == 5) {
+            if (m_moved) moveOrgs(delta, false);
+            break;
+        }
         if (m_drag == 1 && delta.isNull()) break; // a click alone writes nothing
         m_drag = 3;
         moveLines(delta); // every selected line by the same delta
@@ -1557,24 +1754,26 @@ bool VisualTools::move(QMouseEvent *e) {
             m_box->view()->updateOverlay();
             break;
         }
-        QPointF a(m_start.x, m_start.y), b(m_start.x2, m_start.y2);
+        if (m_drag == 5) {
+            if (m_moved) moveOrgs(delta, false);
+            break;
+        }
+        const QPointF b(m_start.x2, m_start.y2);
         const bool endDragged = m_start.has_move || near(w(b), m_pressW, 9);
         // a click alone writes nothing, as Aegisub's drag writes only once the mouse moves: the
         // tag, a \pos or the \move with its times, stays as it is. The right button's click away
         // from the end puts the end there.
         if (!m_moved && (m_drag != 2 || endDragged)) break;
-        if (m_drag == 2) b = endDragged ? b + delta : now;
-        else a += delta;
-        QString t = QString("\\move(%1,%2,%3,%4").arg(n2(a.x()), n2(a.y()), n2(b.x()), n2(b.y()));
-        qint64 t1 = m_start.t1, t2 = m_start.t2;
+        qint64 by = 0;
         if (m_start.has_move) {
-            // the end dragged is where the line is at this frame: its time is the frame's (Aegisub)
+            // the end dragged is where the line is at this frame: its time is the frame's, those of the
+            // other selected lines change by as much (Aegisub)
             const auto r = tab->s().row(size_t(tab->active()));
-            std::tie(t1, t2) = moveTimes(m_start, r);
-            (m_drag == 2 ? t2 : t1) = m_box->time() - r.start;
+            const auto [t1, t2] = moveTimes(m_start, r);
+            by = m_box->time() - r.start - (m_drag == 2 ? t2 : t1);
         }
-        if (t2 > t1) t += QString(",%1,%2").arg(t1).arg(t2);
-        apply(t + ")");
+        if (m_drag == 2) moveEnds({}, endDragged ? delta : now - b, 0, by);
+        else moveEnds(delta, {}, by, 0);
         break;
     }
     case Scale: {
@@ -1628,12 +1827,7 @@ bool VisualTools::move(QMouseEvent *e) {
     case RotZ:
     case RotXY: {
         if (m_drag == 2) {
-            // every selected line's origin by as much (Aegisub)
-            QStringList tags;
-            for (const auto &v : m_starts) tags << QString("\\org(%1,%2)").arg(n2(v.org_x + delta.x()), n2(v.org_y + delta.y()));
-            const auto t = fs::rvec(tags);
-            tab->s().set_each_tags(fs::slice(m_rows), {t.data(), t.size()}, fs::Utf8(m_amend));
-            tab->changed(TabPanel::FromVideo);
+            moveOrgs(delta, true); // every selected line's origin by as much (Aegisub)
             break;
         }
         // Ctrl snaps to 30 degrees (Aegisub)
@@ -1790,6 +1984,17 @@ bool VisualTools::release(QMouseEvent *e) {
     m_vecHandle = {-1, -1};
     m_vecStart.clear();
     m_button = Qt::NoButton;
+    if (const int row = std::exchange(m_clickRow, -1); row >= 0 && !m_moved) {
+        // a click on a selected line's handle picks it alone, with Ctrl drops it from the selection (Aegisub)
+        auto *tab = m_box->tab();
+        if (tab->selection().size() > 1) {
+            if (!m_clickCtrl) tab->setActive(row, true, false);
+            else {
+                tab->toggleSelected(size_t(row));
+                if (row == tab->active()) tab->setActive(int(tab->selection().front()), false, false);
+            }
+        }
+    }
     reload();
     return true;
 }
@@ -1801,11 +2006,7 @@ bool VisualTools::vecKey(QKeyEvent *e) {
     }
     if (m_vecSel.empty()) return false;
     if (e->key() == Qt::Key_Delete) {
-        // their commands go, as the delete mode's click; the first one left starts the shape
-        std::set<int> cmds;
-        for (const auto &h : m_vecSel) cmds.insert(h.first);
-        for (auto it = cmds.rbegin(); it != cmds.rend(); ++it) m_vec.cmds.erase(m_vec.cmds.begin() + *it);
-        m_vec.startWithMove();
+        m_vec.remove(m_vecSel); // as the delete mode's click
         m_vecSel.clear();
         m_amend = QString("visual-%1").arg(++m_dragId);
         writeVector();
@@ -1898,9 +2099,8 @@ bool VisualTools::key(QKeyEvent *e) {
         writeRectClip();
     } else if (m_tool == Pos) applyPos(QPointF(m_v.x, m_v.y) + d);
     else {
-        QString t = QString("\\move(%1,%2,%3,%4").arg(n2(m_v.x + d.x()), n2(m_v.y + d.y()), n2(m_v.x2), n2(m_v.y2));
-        if (m_v.t2 > m_v.t1) t += QString(",%1,%2").arg(m_v.t1).arg(m_v.t2);
-        apply(t + ")");
+        grabLines();
+        moveEnds(d, {}, 0, 0);
     }
     reload();
     return true;

@@ -212,11 +212,7 @@ pub fn html_to_runs(text: &str) -> Vec<Run> {
             }),
         }
     };
-    let timestamp = |t: &str| {
-        t.contains(':')
-            && t.chars()
-                .all(|c| c.is_ascii_digit() || c == ':' || c == '.')
-    };
+
     while !rest.is_empty() {
         let next = rest.find('<').unwrap_or(rest.len());
         push(&mut runs, &fmt, &rest[..next]);
@@ -227,9 +223,11 @@ pub fn html_to_runs(text: &str) -> Vec<Run> {
         // '<' — only a tag if followed by a letter or '/' (or a WebVTT timestamp), and closed
         // before any other '<'
         let looks_like_tag = rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/');
-        let e = rest
-            .find('>')
-            .filter(|&e| !rest[1..e].contains('<') && (looks_like_tag || timestamp(&rest[1..e])));
+        let e = rest[1..]
+            .find(['<', '>'])
+            .map(|e| e + 1)
+            .filter(|&e| rest[e..].starts_with('>'))
+            .filter(|&e| looks_like_tag || is_timestamp(&rest[1..e]));
         let Some(e) = e else {
             push(&mut runs, &fmt, "<");
             rest = &rest[1..];
@@ -268,13 +266,45 @@ pub fn html_to_runs(text: &str) -> Vec<Run> {
                 }
             }
             "c" | "v" | "ruby" | "rt" | "lang" => {}
-            _ if timestamp(tag) => {}
+            _ if is_timestamp(tag) => {}
             // anything else is text: `<Narrator>`, a stray `<3>` (Aegisub)
             _ => push(&mut runs, &fmt, &rest[..=e]),
         }
         rest = &rest[e + 1..];
     }
     runs
+}
+
+/// The tags [`html_to_runs`] takes out of a text without reading them, each named once.
+pub(crate) fn vtt_own_tags(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(p) = rest.find('<') {
+        rest = &rest[p + 1..];
+        let end = rest.find(['<', '>', '\n']).unwrap_or(rest.len());
+        if !rest[end..].starts_with('>') {
+            continue;
+        }
+        let tag = &rest[..end];
+        let name = tag.split(['.', ' ', '\t']).next().unwrap_or("");
+        let name = match name.to_ascii_lowercase().as_str() {
+            n @ ("c" | "v" | "ruby" | "rt" | "lang") => format!("<{n}>"),
+            _ if is_timestamp(tag) && !found.iter().any(|f| f.contains(':')) => format!("<{tag}>"),
+            _ => continue,
+        };
+        if !found.contains(&name) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// WebVTT's karaoke times, `<00:00:01.500>`.
+fn is_timestamp(tag: &str) -> bool {
+    tag.contains(':')
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ':' || c == '.')
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
@@ -491,6 +521,16 @@ mod tests {
             vtt_unescape("a &lt; b &amp; c &gt; d&nbsp;e &amp;lt; &x; &"),
             "a < b & c > d\u{a0}e &lt; &x; &"
         );
+    }
+
+    /// A cue of nothing but `<` is read in one pass, not looked through to its end for each.
+    #[test]
+    fn html_of_open_brackets_is_quick() {
+        let text = "<".repeat(300_000);
+        let start = std::time::Instant::now();
+        let runs = html_to_runs(&text);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        assert_eq!((runs.len(), &runs[0].text), (1, &text));
     }
 
     #[test]

@@ -2,9 +2,11 @@
 
 #include "tabpanel.h"
 
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QLabel>
 #include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
@@ -21,9 +23,16 @@ AttachmentsDialog::AttachmentsDialog(QWidget *parent, TabPanel *tab) : QDialog(p
     m_list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     v->addWidget(m_list);
+    m_empty = new QLabel(tr("No attachments. Attach a font or a graphic to keep it in the subtitle file."), m_list->viewport());
+    m_empty->setAlignment(Qt::AlignCenter);
+    m_empty->setWordWrap(true);
+    m_empty->setForegroundRole(QPalette::PlaceholderText);
+    m_empty->setAttribute(Qt::WA_TransparentForMouseEvents);
+    (new QVBoxLayout(m_list->viewport()))->addWidget(m_empty);
     auto *h = new QHBoxLayout;
     auto button = [&](const QString &text, auto fn) {
         auto *b = new QPushButton(text, this);
+        b->setAutoDefault(false); // Enter in the list attaches nothing
         connect(b, &QPushButton::clicked, this, fn);
         h->addWidget(b);
         return b;
@@ -55,14 +64,38 @@ AttachmentsDialog::AttachmentsDialog(QWidget *parent, TabPanel *tab) : QDialog(p
             }
         };
         const QString base = QFileInfo(m_tab->path()).absolutePath();
+        // empty for a name that would lead out of the folder: the script chooses the names
+        const auto fileName = [](QTreeWidgetItem *it) { return fs::q(fsb::attachment_file_name(fs::Utf8(it->text(0)))); };
         if (items.size() == 1) {
-            const QString f = QFileDialog::getSaveFileName(
-                this, tr("Extract"), base + "/" + fs::q(fsb::attachment_file_name(fs::Utf8(items[0]->text(0)))));
+            const QString name = fileName(items[0]);
+            const QString f = QFileDialog::getSaveFileName(this, tr("Extract"),
+                                                           base + "/" + (name.isEmpty() ? QString("attachment") : name));
             if (!f.isEmpty()) save(items[0], f);
         } else {
             const QString dir = QFileDialog::getExistingDirectory(this, tr("Extract to folder"), base);
             if (dir.isEmpty()) return;
-            for (auto *it : items) save(it, dir + "/" + fs::q(fsb::attachment_file_name(fs::Utf8(it->text(0)))));
+            QStringList unsafe;
+            for (auto *it : items) {
+                const QString name = fileName(it), path = dir + "/" + name;
+                if (name.isEmpty()) {
+                    unsafe << it->text(0);
+                    continue;
+                }
+                if (QFileInfo::exists(path)) {
+                    const auto r = QMessageBox::warning(
+                        this, tr("Replace existing file?"),
+                        tr("The file \"%1\" already exists. Do you want to replace it?").arg(QDir::toNativeSeparators(path)),
+                        QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::No);
+                    if (r == QMessageBox::Cancel) break;
+                    if (r != QMessageBox::Yes) continue;
+                }
+                save(it, path);
+            }
+            if (!unsafe.isEmpty())
+                QMessageBox::warning(this, tr("Attachment not extracted"),
+                                     tr("Not extracted, because the name is not safe as a file name. Extract each one alone "
+                                        "to name its file yourself.\n\n%1")
+                                         .arg(unsafe.join('\n')));
         }
     });
     auto *remove = button(tr("Delete"), [this] {
@@ -91,4 +124,5 @@ void AttachmentsDialog::refresh() {
                                                 a.font ? tr("Fonts") : tr("Graphics")});
         it->setData(0, Qt::UserRole, a.font);
     }
+    m_empty->setVisible(m_list->topLevelItemCount() == 0);
 }

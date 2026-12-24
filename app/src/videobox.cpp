@@ -5,8 +5,9 @@
 #include "icons.h"
 #include "editbox.h"
 #include "grid.h"
-#include "mainwindow.h"
+#include "mainwindow_p.h"
 #include "tabpanel.h"
+#include "theme.h"
 #include "visualtools.h"
 
 #include <QApplication>
@@ -429,6 +430,7 @@ void VideoView::mousePressEvent(QMouseEvent *e) {
 }
 
 void VideoView::mouseMoveEvent(QMouseEvent *e) {
+    m_box->pointerMoved(e->globalPosition().toPoint());
     if (m_panning) {
         const QRectF d = displayRect();
         const QPointF by = e->position() - m_panFrom;
@@ -572,7 +574,12 @@ static const PanelKey kVideoKeys[] = {
     // Kainote's, of its context menu
     {"videoStop", QT_TRANSLATE_NOOP("VideoBox", "Stop"), ""},
     {"videoProgressBar", QT_TRANSLATE_NOOP("VideoBox", "Show / hide progress bar"), ""},
-    {"videoAspect", QT_TRANSLATE_NOOP("VideoBox", "Change aspect ratio"), ""},
+    {"videoAspect", QT_TRANSLATE_NOOP("VideoBox", "Change aspect ratio..."), ""},
+    // Aegisub's video/aspect/*
+    {"videoAspectDefault", QT_TRANSLATE_NOOP("VideoBox", "Aspect ratio: the video's own"), ""},
+    {"videoAspectFull", QT_TRANSLATE_NOOP("VideoBox", "Aspect ratio: full screen (4:3)"), ""},
+    {"videoAspectWide", QT_TRANSLATE_NOOP("VideoBox", "Aspect ratio: widescreen (16:9)"), ""},
+    {"videoAspectCinematic", QT_TRANSLATE_NOOP("VideoBox", "Aspect ratio: cinematic (2.35)"), ""},
     {"videoRemove", QT_TRANSLATE_NOOP("VideoBox", "Remove video"), ""},
 };
 
@@ -601,9 +608,14 @@ void VideoBox::runCommand(const QString &id) {
         pause();
         seekFrame(0);
     } else if (id == "videoProgressBar") {
-        m_seek->setVisible(!m_seek->isVisible());
+        m_barOff = !m_barOff;
+        m_seek->setVisible(!m_barOff && !m_controls->isHidden());
+        if (m_floating) placePanel();
     } else if (id == "videoAspect") {
         if (hasVideo()) setAspectMode(4);
+    } else if (id == "videoAspectDefault" || id == "videoAspectFull" || id == "videoAspectWide" || id == "videoAspectCinematic") {
+        if (hasVideo())
+            setAspectMode(id == "videoAspectDefault" ? 0 : id == "videoAspectFull" ? 1 : id == "videoAspectWide" ? 2 : 3);
     } else if (id == "videoRemove") {
         const QString p = path();
         if (p.isEmpty() || !m_tab->main()->confirm(tr("Move %1 to the recycle bin?").arg(QFileInfo(p).fileName())))
@@ -654,7 +666,7 @@ void VideoView::contextMenuEvent(QContextMenuEvent *e) {
     m.addMenu(mw->recentMenu("video"));
     m.addAction(mw->action("openVideo"));
     m.addAction(mw->action("openSubs"));
-    m.addAction(m_box->m_seek->isVisible() ? tr("Hide progress bar") : tr("Show progress bar"), m_box,
+    m.addAction(m_box->m_barOff ? tr("Show progress bar") : tr("Hide progress bar"), m_box,
                 [this] { m_box->runCommand("videoProgressBar"); });
     if (const auto &ch = m_box->chapters(); !ch.empty()) {
         auto *chMenu = m.addMenu(tr("Chapters"));
@@ -829,10 +841,10 @@ VideoBox::VideoBox(TabPanel *tab) : QWidget(tab), m_tab(tab), m_media(std::make_
             ++m_playShown;
         }
         // a tool's handles come and go with the line's frames (Aegisub redraws them on each frame);
-        // the move tool marks where the line is on each, the position tool the other selected lines on it
+        // the move tool marks where the line is on each, and it and the position tool the other lines on it
         const int tool = m_tools->tool();
         if (const bool shown = m_tools->shown();
-            shown != m_toolsShown || tool == VisualTools::Pos || (shown && tool == VisualTools::Move)) {
+            shown != m_toolsShown || tool == VisualTools::Pos || tool == VisualTools::Move) {
             m_toolsShown = shown;
             m_view->updateOverlay();
         }
@@ -883,21 +895,26 @@ VideoBox::VideoBox(TabPanel *tab) : QWidget(tab), m_tab(tab), m_media(std::make_
     row->addWidget(m_fsToolbar);
     connect(m_fsToolbar, &QCheckBox::toggled, this, [this](bool on) {
         QSettings().setValue("video/fullscreenToolbar", on);
-        if (isFullScreen()) m_toolRow->setVisible(on);
+        if (!isFullScreen()) return;
+        m_toolRow->setVisible(on);
+        floatPanel(!on);
     });
+    m_idle = new QTimer(this);
+    m_idle->setSingleShot(true);
+    m_idle->setInterval(1000);
+    connect(m_idle, &QTimer::timeout, this, &VideoBox::hideIdle);
     m_timeField = new QLineEdit(m_controls);
     m_timeField->setReadOnly(true);
     m_timeField->setMinimumWidth(fontMetrics().horizontalAdvance("0:00:00,000; 000000; 00; -00000ms, -00000ms") + 12);
     row->addWidget(m_timeField, 1);
     m_volume = new QSlider(Qt::Horizontal, m_controls);
     m_volume->setRange(0, 100);
-    m_volume->setValue(QSettings().value("video/volume", 90).toInt());
+    m_volume->setValue(QSettings().value("audio/volume", 80).toInt()); // the audio panel's: one player plays both
     m_volume->setMaximumWidth(110);
     m_volume->setToolTip(tr("Volume"));
     row->addWidget(m_volume);
     connect(m_volume, &QSlider::valueChanged, this, [this](int v) {
-        QSettings().setValue("video/volume", v);
-        m_tab->audio()->setVolume(v / 100.0f);
+        m_tab->audio()->changeVolume(v);
     });
     v->addWidget(m_controls);
 
@@ -909,14 +926,30 @@ VideoBox::VideoBox(TabPanel *tab) : QWidget(tab), m_tab(tab), m_media(std::make_
     auto *tr_ = new QHBoxLayout;
     rows->addLayout(tr_);
     tr_->addWidget(m_tools->toolRow(m_toolRow), 1);
-    m_seekOn = new QComboBox(m_toolRow);
-    m_seekOn->setToolTip(tr("Move video to selected line on:"));
-    m_seekOn->addItems({tr("Double-clicking a line (always on)"), tr("Every line change"), tr("Clicking a line or editing when paused"),
-                        tr("Clicking a line or editing"), tr("Editing line when paused"), tr("Editing")});
-    m_playOn = new QComboBox(m_toolRow);
-    m_playOn->setToolTip(tr("On moving to another line play:"));
-    m_playOn->addItems({tr("Nothing"), tr("Audio to line end"), tr("Video and audio to line end"),
-                        tr("Video and audio to next line start")});
+    // short names that differ from their first word on, and the whole sentence in the tooltip
+    m_seekOn = new ElideCombo(m_toolRow);
+    m_playOn = new ElideCombo(m_toolRow);
+    const auto choices = [](QComboBox *c, const QString &what, std::initializer_list<std::pair<QString, QString>> list) {
+        for (const auto &[name, whole] : list) {
+            c->addItem(name);
+            c->setItemData(c->count() - 1, whole, Qt::ToolTipRole);
+        }
+        const auto tell = [c, what] { c->setToolTip(what + "\n" + c->currentData(Qt::ToolTipRole).toString()); };
+        connect(c, &QComboBox::currentIndexChanged, c, tell);
+        tell();
+    };
+    choices(m_seekOn, tr("Move video to selected line on:"),
+            {{tr("Double-click"), tr("Double-clicking a line (always on)")},
+             {tr("Every change"), tr("Every line change")},
+             {tr("Click / edit (paused)"), tr("Clicking a line or editing when paused")},
+             {tr("Click / edit"), tr("Clicking a line or editing")},
+             {tr("Edit (paused)"), tr("Editing line when paused")},
+             {tr("Edit"), tr("Editing")}});
+    choices(m_playOn, tr("On moving to another line play:"),
+            {{tr("Do not play"), tr("Nothing")},
+             {tr("Audio to line end"), tr("Audio to line end")},
+             {tr("Video to line end"), tr("Video and audio to line end")},
+             {tr("Video to next line"), tr("Video and audio to next line start")}});
     QSettings st;
     m_seekOn->setCurrentIndex(st.value("video/seekOn", SeekClickOrEditPaused).toInt());
     m_playOn->setCurrentIndex(st.value("video/playOn", PlayNothing).toInt());
@@ -935,6 +968,7 @@ VideoBox::VideoBox(TabPanel *tab) : QWidget(tab), m_tab(tab), m_media(std::make_
     m_timer->setTimerType(Qt::PreciseTimer);
     m_timer->setInterval(5);
     connect(m_timer, &QTimer::timeout, this, &VideoBox::tick);
+    connect(theme::notifier(), &theme::Notifier::changed, this, &VideoBox::updateTimeField); // its keyframe colour
     updateTimeField();
 }
 
@@ -948,13 +982,13 @@ VideoBox::~VideoBox() {
 int VideoBox::seekOn() const { return m_seekOn->currentIndex(); }
 int VideoBox::playOn() const { return m_playOn->currentIndex(); }
 
-std::vector<std::int64_t> VideoBox::timecodes() const { return m_dummyFps > 0 ? std::vector<std::int64_t>{} : m_timecodes; }
+std::vector<std::int64_t> VideoBox::timecodes() const { return m_timecodes; }
 std::vector<std::int64_t> VideoBox::keyframes() const { return m_keyframes; }
 
 void VideoBox::setTimecodes(std::vector<std::int64_t> tc) {
     if (tc.empty()) {
-        if (m_videoTimecodes.empty()) return; // a dummy keeps its constant rate
-        tc = m_videoTimecodes;
+        if (hasVideo() && m_videoTimecodes.empty()) return; // a dummy keeps its constant rate
+        tc = m_videoTimecodes; // none without a video
     }
     m_timecodes = std::move(tc);
     m_scriptAt = -2; // frame times moved
@@ -1143,6 +1177,7 @@ void VideoBox::close() {
         m_media->planePool.clear();
     }
     m_videoTimecodes.clear();
+    m_timecodes.clear(); // a timecodes file's are read again for no video, by the tab
     m_videoSarNum = m_videoSarDen = 0;
     m_frames = 0;
     m_chapters.clear();
@@ -1168,13 +1203,13 @@ qint64 VideoBox::frameAt(qint64 ms) const {
     if (m_timecodes.empty()) return 0;
     auto it = std::upper_bound(m_timecodes.begin(), m_timecodes.end(), ms);
     const qint64 f = qint64(it - m_timecodes.begin()) - 1;
-    return std::clamp<qint64>(f, 0, std::max<qint64>(0, m_frames - 1));
+    return std::clamp<qint64>(f, 0, lastFrame());
 }
 
 qint64 VideoBox::frameAtStart(qint64 ms) const {
     if (m_timecodes.empty()) return 0;
     const auto it = std::lower_bound(m_timecodes.begin(), m_timecodes.end(), ms);
-    return std::clamp<qint64>(qint64(it - m_timecodes.begin()), 0, std::max<qint64>(0, m_frames - 1));
+    return std::clamp<qint64>(qint64(it - m_timecodes.begin()), 0, lastFrame());
 }
 
 qint64 VideoBox::timeAt(qint64 frame) const {
@@ -1343,7 +1378,9 @@ void VideoBox::updateTimeField() {
     }
     m_timeField->setText(s);
     const bool kf = std::binary_search(m_keyframes.begin(), m_keyframes.end(), m_frame);
-    m_timeField->setStyleSheet(kf ? "background: #7a5a10" : "");
+    // under the theme's own text colour
+    const bool light = palette().color(QPalette::Text).lightness() < 128;
+    m_timeField->setStyleSheet(!kf ? "" : light ? "background: #ffe08a" : "background: #7a5a10");
 }
 
 void VideoBox::setPlayerMode(bool on) { m_toolRow->setVisible(!on); }
@@ -1362,6 +1399,11 @@ void VideoBox::dock() {
     show();
 }
 
+void VideoBox::showVolume(int percent) {
+    const QSignalBlocker b(m_volume);
+    m_volume->setValue(percent);
+}
+
 void VideoBox::setFullscreen(bool on, QScreen *on_screen) {
     if (on) {
         QScreen *target = on_screen ? on_screen : screen(); // still the main window's while docked
@@ -1375,11 +1417,13 @@ void VideoBox::setFullscreen(bool on, QScreen *on_screen) {
             m_fsToolbar->show();
             m_toolRow->setVisible(m_fsToolbar->isChecked());
         }
+        floatPanel(!m_fsToolbar->isChecked());
         // Qt fills the screen the window is on; an undocked box's old position means nothing
         if (!m_detached || target != screen()) move(target->geometry().topLeft());
         showFullScreen();
     } else {
         if (!isFullScreen()) return;
+        floatPanel(false);
         showNormal();
         if (!m_detached) dock();
         m_fsToolbar->hide();
@@ -1389,6 +1433,83 @@ void VideoBox::setFullscreen(bool on, QScreen *on_screen) {
             m_tab->grid()->selectNear(m_tab->videoTime());
     }
     m_view->updateOverlay();
+}
+
+// In full screen without the visual tools the panel lies over the picture, so that it comes and goes
+// without moving it: after a second with the mouse still it hides, the cursor with it, and the
+// bottom edge brings it back (Kainote)
+void VideoBox::floatPanel(bool on) {
+    if (on == m_floating) return;
+    m_floating = on;
+    auto *v = static_cast<QVBoxLayout *>(layout());
+    if (on) {
+        v->removeWidget(m_seek);
+        v->removeWidget(m_controls);
+    } else {
+        m_idle->stop();
+        showPointer();
+        v->insertWidget(1, m_seek);
+        v->insertWidget(2, m_controls);
+    }
+    m_seek->setAutoFillBackground(on);
+    m_controls->setAutoFillBackground(on);
+    showPanel(true);
+    if (!on) return;
+    m_idleAt = QCursor::pos();
+    m_idle->start();
+}
+
+void VideoBox::showPanel(bool on) {
+    m_controls->setVisible(on);
+    m_seek->setVisible(on && !m_barOff);
+    if (m_floating) placePanel();
+}
+
+void VideoBox::placePanel() {
+    m_panelTop = height();
+    for (QWidget *w : {m_controls, static_cast<QWidget *>(m_seek)}) {
+        if (w == m_seek && m_barOff) continue;
+        const int h = w->sizeHint().height();
+        m_panelTop -= h;
+        w->setGeometry(0, m_panelTop, width(), h);
+        w->raise();
+    }
+}
+
+void VideoBox::resizeEvent(QResizeEvent *e) {
+    QWidget::resizeEvent(e);
+    if (m_floating) placePanel();
+}
+
+void VideoBox::showPointer() {
+    // a tool picked meanwhile has set its own
+    if (m_view->cursor().shape() == Qt::BlankCursor) m_view->setCursor(m_pointer);
+}
+
+void VideoBox::pointerMoved(QPoint global) {
+    // hiding the panel or the cursor makes a move of its own, at the same place
+    if (!m_floating || (global - m_idleAt).manhattanLength() < 2) return;
+    m_idleAt = global;
+    showPointer();
+    if (m_controls->isHidden() && mapFromGlobal(global).y() >= m_panelTop) showPanel(true);
+    m_idle->start();
+}
+
+void VideoBox::hideIdle() {
+    if (!m_floating) return;
+    m_idleAt = QCursor::pos();
+    const QPoint at = mapFromGlobal(m_idleAt);
+    if (QApplication::mouseButtons() != Qt::NoButton || QApplication::activePopupWidget() || QApplication::activeModalWidget() ||
+        (rect().contains(at) && at.y() >= m_panelTop)) {
+        m_idle->start(); // in use
+        return;
+    }
+    if (m_controls->isAncestorOf(QApplication::focusWidget()) || m_seek->hasFocus()) m_view->setFocus();
+    showPanel(false);
+    if (m_view->cursor().shape() == Qt::BlankCursor) return;
+    m_pointer = m_view->cursor();
+    m_view->setCursor(Qt::BlankCursor);
+    m_view->updateOverlay(); // the pointer tool's cross goes with it
 }
 
 void VideoBox::setDetached(bool on) {
@@ -1499,13 +1620,20 @@ void VideoBox::saveFrame(Grab mode) {
 void VideoBox::openSibling(int dir) {
     if (m_path.isEmpty()) return;
     const QFileInfo fi(m_path);
-    const QStringList exts = {"*.mkv", "*.mp4", "*.avi", "*.webm", "*.mov", "*.ts", "*.m2ts", "*.wmv", "*.flv", "*.ogm"};
-    const QStringList files = fi.dir().entryList(exts, QDir::Files, QDir::Name);
+    QStringList files = fi.dir().entryList(QDir::Files, QDir::Name);
+    files.removeIf([&](const QString &f) {
+        // a script runs code of whoever wrote it: opened by its name, never met on the way
+        return !kVideoExt.contains(QFileInfo(f).suffix().toLower()) ||
+               (f != fi.fileName() && fsb::is_media_script(fs::Utf8(fi.dir().filePath(f))));
+    });
     const int i = int(files.indexOf(fi.fileName()));
     if (i < 0) return;
     const int j = i + dir;
     if (j < 0 || j >= files.size()) return;
-    m_tab->openVideo(fi.dir().filePath(files[j]));
+    const QString next = fi.dir().filePath(files[j]);
+    // like any other file, with the subtitles in it or named like it offered; full screen asks nothing (Kainote)
+    if (isFullScreen() || m_tab->main()->current() != m_tab) m_tab->openVideo(next);
+    else m_tab->main()->openFile(next);
 }
 
 void VideoBox::wheelEvent(QWheelEvent *e) {

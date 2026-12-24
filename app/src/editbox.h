@@ -13,7 +13,11 @@
 #include <QSyntaxHighlighter>
 #include <QWidget>
 
+#include <functional>
+#include <memory>
+#include <optional>
 #include <unordered_map>
+#include <vector>
 
 class TabPanel;
 class QAbstractButton;
@@ -26,7 +30,6 @@ class QRadioButton;
 class QToolButton;
 class QHBoxLayout;
 class QCompleter;
-class QRegularExpression;
 
 // Start/End/Duration field: h:mm:ss.cc in overwrite mode, or a frame number.
 // Hunspell spell checking shared by every text box (settings spell/enabled, spell/dir, spell/lang).
@@ -72,6 +75,9 @@ protected:
 private:
     void showTime(const QString &time);
     bool pasteTime();
+    qint64 unitAt(const QPoint &pos); // the ms of the part (hour, minute...) under the mouse
+    void step(int n, qint64 unit);
+    qint64 m_dragUnit = 10;
     bool m_frames = false;
     WheelNotches m_wheel;
 };
@@ -80,12 +86,10 @@ class SubsTextEdit : public QPlainTextEdit {
     Q_OBJECT
 public:
     explicit SubsTextEdit(QWidget *parent = nullptr);
-    QString text() const { return toPlainText(); }
+    QString text() const; // toPlainText() would make ordinary spaces of the no-break ones
     void setText(const QString &t);
-    void insertTag(const QString &tag);
-    void toggleTag(const QString &name, bool styleOn);
-    // Capture 1 of the last `re` among the tags in effect at `pos` (Aegisub's), empty if none
-    QString tagValue(const QRegularExpression &re, int pos) const;
+    // While the mouse drags a number of the text up or down: a number of that drag, else 0
+    int numberDrag() const { return m_dragging ? m_dragId : 0; }
     // a karaoke template line: its !code! and $variables are highlighted (Aegisub)
     void setTemplateLine(bool on) {
         if (on != m_templateLine) m_templateLine = on, m_highlighter->rehighlight();
@@ -95,6 +99,7 @@ signals:
     void splitRequested(qint64 atMs); // -1 estimate, -2 keep both times, else at that time
     void revertRequested();
     void insertOriginalRequested();
+    void textSizeStepped(int n); // Ctrl+wheel
 protected:
     void keyPressEvent(QKeyEvent *) override;
     void contextMenuEvent(QContextMenuEvent *) override;
@@ -103,7 +108,8 @@ protected:
     void focusOutEvent(QFocusEvent *) override;
 private:
     bool addSpellActions(QMenu *m, QAction *first, const QTextCursor &at);
-    std::pair<int, int> blockAt(int pos) const;
+    bool numberAt(int at, int &start, int &end, double &step) const;
+    int stepNumber(int start, int end, double by); // returns its new end
     void updateCalltip();
     void matchBraces();
     void markSameWord();
@@ -114,6 +120,18 @@ private:
     WheelNotches m_wheel;
     QSyntaxHighlighter *m_highlighter;
     bool m_templateLine = false;
+    int m_dragStart = 0, m_dragId = 0;
+    double m_dragStep = 1;
+    bool m_dragging = false;
+};
+
+// A selected line as a tag edit works on it: where the tag goes is the text box's cursor and
+// selection for the active line, the start for the others.
+struct TagLine {
+    size_t row = 0;
+    QString text;
+    int from = 0, to = 0;
+    std::shared_ptr<const fsb::StyleData> style; // of the name "" when the script lacks it
 };
 
 class EditBox : public QWidget {
@@ -136,10 +154,11 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent *) override;
+    void changeEvent(QEvent *) override;
     bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
-    void commit(const char *field);
+    void commit(const char *field, bool everyLine = true); // everyLine: of the selection, not only the active one
     void showTimes(const fsb::Row &r, const QString &skip);
     void updateInfo(const fsb::Row &r);
     void rebuildTagButtons();
@@ -148,12 +167,17 @@ private:
     void splitAtCursor(qint64 atMs, bool original = false);
     void setColorTag(int which, bool sampler = false); // sampler: Kainote's colour sampler
     void toggleTag(const QString &name);
-    fsb::StyleData lineStyle() const;
+    std::vector<TagLine> tagLines(bool everyLine = true) const; // the active line first
+    void writeTagLines(const std::vector<TagLine> &lines);      // merges within one m_undoStep
+    void editTags(const std::function<void(TagLine &)> &edit, bool everyLine = true); // one undo step
+    void setCursor(int from, int to);
+    void setTextSize(double points);
     void configureTagButton(int index, bool added = false); // added: just now, so Cancel drops it
     void wrapFields();
 
     TabPanel *m_tab;
     int m_row = -1;
+    std::optional<uint64_t> m_rowId; // of the line m_initial is the text of
     QString m_initial; // the text when the line became active (Aegisub's edit/revert)
     // the times of each selected line before the time fields changed them (Aegisub's initial_times)
     std::unordered_map<size_t, std::pair<qint64, qint64>> m_initialTimes;

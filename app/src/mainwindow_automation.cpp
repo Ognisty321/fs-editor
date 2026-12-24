@@ -55,8 +55,8 @@ static fsb::MacroContext macroContext(TabPanel *tab) {
 
 void MainWindow::buildAutomationCommands() {
     m_automationMenu = barMenu(tr("Au&tomation"));
-    add("automationManager", tr("Automation manager..."), {}, nullptr, [this] { automationManager(); });
-    add("loadScript", tr("Load script"), {}, nullptr, [this] {
+    add("automationManager", tr("Automation manager"), {}, nullptr, [this] { automationManager(); });
+    add("loadScript", tr("Load script..."), {}, nullptr, [this] {
         const QString f = QFileDialog::getOpenFileName(this, tr("Load script"), {},
                                                        tr("Automation scripts (*.lua *.moon);;All files (*)"));
         if (f.isEmpty()) return;
@@ -225,7 +225,7 @@ void MainWindow::watchScripts() {
     if (!files.isEmpty()) m_scriptWatch->addPaths(files);
 }
 
-// Aegisub's Automation Manager: G(lobal, autoload) / L(oaded by hand) scripts, failed ones in red.
+// Aegisub's Automation Manager: the autoloaded scripts and those loaded by hand, failed ones in red.
 void MainWindow::automationManager() {
     ensureAutoload();
     QDialog d(this);
@@ -233,9 +233,12 @@ void MainWindow::automationManager() {
     d.resize(720, 380);
     auto *v = new QVBoxLayout(&d);
     auto *list = new QTreeWidget(&d);
-    list->setHeaderLabels({"", tr("Name"), tr("File name"), tr("Description")});
+    list->setHeaderLabels({tr("Source"), tr("Name"), tr("File name"), tr("Description")});
     list->setRootIsDecorated(false);
     list->header()->setSectionResizeMode(3, QHeaderView::Stretch);
+    // readable on a light list and on a dark one
+    const QColor failed = list->palette().color(QPalette::Base).lightness() > 127 ? QColor(0xb3, 0x26, 0x1e)
+                                                                                  : QColor(255, 128, 128);
     v->addWidget(list);
     auto *h = new QHBoxLayout;
     v->addLayout(h);
@@ -256,12 +259,12 @@ void MainWindow::automationManager() {
         list->clear();
         for (const auto &s : scripts) {
             const bool ok = s.error.empty();
-            auto *it = new QTreeWidgetItem(list, {s.autoload ? "G" : "L", fs::q(s.name),
+            auto *it = new QTreeWidgetItem(list, {s.autoload ? tr("Autoload") : tr("File"), fs::q(s.name),
                                                   QFileInfo(fs::q(s.path)).fileName(),
                                                   fs::q(ok ? s.description : s.error)});
             it->setHidden(!s.shown); // another file's (Aegisub: another window's manager)
             if (!ok)
-                for (int c = 0; c < 4; ++c) it->setForeground(c, QColor(255, 128, 128));
+                for (int c = 0; c < 4; ++c) it->setForeground(c, failed);
         }
         for (int c = 0; c < 3; ++c) list->resizeColumnToContents(c);
         list->setCurrentItem(list->topLevelItem(std::max(0, std::min(select, list->topLevelItemCount() - 1))));

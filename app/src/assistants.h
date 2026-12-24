@@ -20,6 +20,7 @@ class TranslationAssistant : public QDialog {
     Q_OBJECT
 public:
     TranslationAssistant(MainWindow *main, TabPanel *tab);
+    TabPanel *tab() const { return m_tab; } // none when it was closed
     static std::span<const struct PanelKey> keys(); // its own keys (Aegisub's Translation Assistant)
     void runCommand(const QString &id);
     bool start(); // false (and closed) when there is nothing to translate from the active line on
@@ -50,6 +51,7 @@ class StylingAssistant : public QDialog {
     Q_OBJECT
 public:
     StylingAssistant(MainWindow *main, TabPanel *tab);
+    TabPanel *tab() const { return m_tab; } // none when it was closed
     static std::span<const struct PanelKey> keys(); // its own keys (Aegisub's Styling Assistant)
     void runCommand(const QString &id);
 

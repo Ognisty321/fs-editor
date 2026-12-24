@@ -7,6 +7,7 @@
 #include "dialogutil.h"
 #include "hydra.h"
 
+#include <QComboBox>
 #include <QObject>
 #include <QPointF>
 #include <QRectF>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 class VideoBox;
@@ -26,8 +28,16 @@ class QWheelEvent;
 class QWidget;
 class QStackedWidget;
 class QToolButton;
-class QComboBox;
 class QDoubleSpinBox;
+
+// A combo box that ends a text too long for it in "…", not in the middle of a letter
+class ElideCombo : public QComboBox {
+public:
+    using QComboBox::QComboBox;
+
+protected:
+    void initStyleOption(QStyleOptionComboBox *o) const override;
+};
 
 // A parsed ASS drawing: one command letter with its points each.
 struct Drawing {
@@ -43,14 +53,16 @@ struct Drawing {
     QPointF &at(std::pair<int, int> h) { return cmds[h.first].pts[h.second]; }
     QRectF bounds() const;
     void translate(QPointF d);
+    // the points' commands go; of a Bézier curve only its control points, and it turns into a line (Aegisub)
+    void remove(const std::set<std::pair<int, int>> &points);
     void startWithMove(); // after commands were taken out
     QPointF last() const; // the last point of the figure being drawn
 };
 
-// A tool of the row: its command id (the Video menu, the hotkey editor), icon and name (translated
-// in the VisualTools context)
+// A tool of the row: its command id (the Video menu, the hotkey editor), icon and name, and what its
+// button's tooltip says more (both translated in the VisualTools context)
 struct ToolInfo {
-    const char *id, *icon, *name;
+    const char *id, *icon, *name, *tip = nullptr;
 };
 
 class VisualTools : public QObject {
@@ -108,6 +120,7 @@ private:
     // Kainote's "preserve proportions": the lines' places scaled and turned around `around`
     void keepPlaces(QPointF around, double sx, double sy, double turn);
     void writeTrack(); // the move tool's \move from its two points and their video times
+    void followTrack(); // its points stay with their lines, and go when those or the selection do
     // Kainote's rectangles (the clip's, and the position and scale tools'): a corner (10-13), an
     // edge (20-23, x1 x2 y1 y2) or inside (30) of r (script coordinates) under the widget point,
     // else 1, a new one
@@ -145,8 +158,14 @@ private:
     // the active line is on the video's frame and not a comment: only then the tools work (Aegisub)
     bool vecKey(QKeyEvent *e); // Ctrl+A, Delete and WASD on the selected vector points
     QPointF toVec(QPointF script) const; // script coordinates -> the vector's own units
-    void grabLines();         // the selected lines, as they are, for moveLines
+    std::vector<size_t> dragRows() const; // the selected lines, or the active one when it is not among them
+    void grabLines();         // those lines, as they are, for moveLines
     void moveLines(QPointF d); // the grabbed lines moved by d
+    // the grabbed lines' \move: its start and end moved, and their times
+    void moveEnds(QPointF start, QPointF end, qint64 startBy, qint64 endBy);
+    void moveOrgs(QPointF d, bool all); // the grabbed lines' \org; all: also of those without one
+    // the line whose handle is under the mouse becomes the active one and is selected (Aegisub)
+    void pick(const QMouseEvent *e);
 
     VideoBox *m_box;
     int m_tool = Pointer;
@@ -159,8 +178,18 @@ private:
     std::vector<size_t> m_rows;      // the lines a drag moves, and how they were
     std::vector<fsb::Visual> m_starts;
     bool m_moved = false; // the mouse moved since the press
-    // the other selected lines on the frame and where they are on the widget (the position tool)
-    std::vector<std::pair<size_t, QPointF>> others() const;
+    // the handles of another line on the frame (the position and move tools), script coordinates
+    struct LineMarks {
+        size_t row;
+        bool selected, hasMove, hasOrg;
+        QPointF pos, end, org;
+    };
+    std::vector<LineMarks> others() const;
+    // those read already, by row, in the document of m_marksGen
+    mutable std::unordered_map<size_t, LineMarks> m_marks;
+    mutable quint64 m_marksGen = ~quint64(0);
+    int m_clickRow = -1; // the selected line whose handle was pressed: a click alone picks it, or with
+    bool m_clickCtrl = false; // Ctrl drops it
     Drawing m_vec;            // vector clip or drawing being edited
     QPointF m_drawOrigin, m_drawScale{1, 1};
     Projection m_drawProj{};
@@ -207,7 +236,11 @@ private:
     // move tool (Kainote): the movement of something in the video from two points at two times
     bool m_track = false;
     QWidget *m_trackButton = nullptr;
-    int m_trackPts = 0, m_trackRow = -1;
+    int m_trackPts = 0;
+    uint64_t m_trackId = 0;             // the active line the points were set for, by its lasting id
+    std::vector<size_t> m_trackRows;    // the lines that follow them, as they were at the second point
+    std::vector<uint64_t> m_trackIds;
+    std::vector<fsb::Visual> m_trackStarts;
     QPointF m_trackP[2];
     qint64 m_trackT[2] = {0, 0};
     QWidget *m_invert = nullptr;

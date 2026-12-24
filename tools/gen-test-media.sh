@@ -64,4 +64,24 @@ printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=PoczÄ
 ffmpeg -v error -y -i "$tmp/s.ass" -i "$tmp/s.srt" -i "$tmp/ch.txt" -map 0 -map 1 -map_chapters 2 -c copy \
     -metadata:s:0 language=pol -metadata:s:1 language=eng "$out/subs.mkv"
 
+# An MP4 cut at half a second without re-encoding: the edit list hides the frames from the keyframe
+# before the cut, which are still in the file.
+ffmpeg -v error -y -ss 0.501 -i "$out/cfr.mkv" -map 0:v -t 3 -c copy "$out/cut.mp4"
+# A video that starts half a second into the file, with sound, subtitles and chapters from its start.
+printf ';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=A\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=2000\ntitle=B\n' > "$tmp/late.txt"
+printf '1\n00:00:00,200 --> 00:00:00,900\nEarly\n\n2\n00:00:01,000 --> 00:00:01,500\nTwelfth frame\n' > "$tmp/late.srt"
+ffmpeg -v error -y -itsoffset 0.5 -i "$out/cfr.mkv" -i "$out/cfr.mkv" -i "$tmp/late.srt" -i "$tmp/late.txt" \
+    -map 0:v -map 1:a -map 2 -map_chapters 3 -t 1.9 -c copy "$out/late.mkv"
+# Four colours, each in a corner, for the pictures a file says are turned or flipped (the tests write
+# the matrices themselves).
+ffmpeg -v error -y -f lavfi -i "color=red:s=48x32:r=24[a];color=lime:s=48x32:r=24[b];color=blue:s=48x32:r=24[c];color=white:s=48x32:r=24[d];[a][b]hstack[t];[c][d]hstack[u];[t][u]vstack,setsar=4/3,format=yuv420p" \
+    -frames:v 2 -c:v libx264 -preset veryfast -crf 4 "$out/turn.mp4"
+# The same picture coded as fields.
+ffmpeg -v error -y -i "$out/turn.mp4" -c:v libx264 -preset veryfast -crf 4 -x264-params tff=1 "$out/interlaced.mkv"
+# A video cut at a keyframe of an open GOP: the frames that come before that keyframe need the ones
+# cut away, and no decoder gives them.
+ffmpeg -v error -y -i "$out/cfr.mkv" -map 0:v -c:v libx265 -preset veryfast -crf 4 -frames:v 60 \
+    -x265-params "log-level=error:open-gop=1:keyint=24:min-keyint=24:scenecut=0:bframes=3" "$tmp/open.mkv"
+mkvmerge -q -o "$(native "$out/opengop.mkv")" --split parts:00:00:01.001- "$(native "$tmp/open.mkv")"
+
 ls -l "$out"

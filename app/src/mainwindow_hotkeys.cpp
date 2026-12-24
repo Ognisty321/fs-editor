@@ -57,7 +57,8 @@ QList<QKeySequence> defaultKeys(const QAction *a) {
 }
 } // namespace
 
-void MainWindow::assignHotkey(QAction *a) {
+void MainWindow::assignHotkey(QAction *action) {
+    const QPointer<QAction> a(action); // a script read again meanwhile takes its macros' actions away
     QDialog d(this);
     d.setWindowTitle(tr("Hotkey for \"%1\"").arg(commandName(a)));
     auto *v = new QVBoxLayout(&d);
@@ -90,7 +91,7 @@ void MainWindow::assignHotkey(QAction *a) {
     const bool accepted = d.exec() == QDialog::Accepted;
     // the dialog's end takes the edits' focus, which signals into the locals gone by then
     for (auto *e : edits) disconnect(e, nullptr, &d, nullptr);
-    if (!accepted) return;
+    if (!accepted || !a) return;
     QList<QKeySequence> keys;
     for (auto *e : edits)
         if (!e->keySequence().isEmpty() && !keys.contains(e->keySequence())) keys << e->keySequence();
@@ -215,6 +216,15 @@ void MainWindow::editHotkeys() {
     });
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     v->addWidget(bb);
+    // Enter in the search or on a command is not for the first button, "All defaults"
+    for (auto *b : bb->findChildren<QPushButton *>()) b->setAutoDefault(false);
+    connect(filter, &QLineEdit::returnPressed, &d, [list] {
+        for (int i = 0; i < list->topLevelItemCount(); ++i)
+            if (auto *it = list->topLevelItem(i); !it->isHidden() && !it->isDisabled()) {
+                list->setCurrentItem(it);
+                return list->setFocus();
+            }
+    });
     d.exec();
 }
 
@@ -296,7 +306,9 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
         if (auto *menu = qobject_cast<QMenu *>(o); menu && (me->modifiers() & Qt::ShiftModifier)) {
             if (auto *a = menu->actionAt(me->position().toPoint()); a && !a->menu() && !a->objectName().isEmpty()) {
                 menu->close();
-                QTimer::singleShot(0, this, [this, a] { assignHotkey(a); });
+                QTimer::singleShot(0, this, [this, a = QPointer<QAction>(a)] {
+                    if (a) assignHotkey(a);
+                });
                 return true;
             }
         }
@@ -339,9 +351,15 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e) {
                       (k == Qt::Key_Up || k == Qt::Key_Down || k == Qt::Key_PageUp || k == Qt::Key_PageDown ||
                        k == Qt::Key_Home || k == Qt::Key_End || k == Qt::Key_Return || k == Qt::Key_Enter)) ||
                      ke->matches(QKeySequence::SelectAll) || ke->matches(QKeySequence::Copy) ||
-                     ke->matches(QKeySequence::Cut) || ke->matches(QKeySequence::Paste);
-        } else if (dynamic_cast<SubsTextEdit *>(o)) {
+                     ke->matches(QKeySequence::Cut) || ke->matches(QKeySequence::Paste) ||
+                     (current()->audio()->hasAudio() && panelCommand(ke, AudioBox::keys()));
+        } else if (auto *text = dynamic_cast<SubsTextEdit *>(o)) {
             wanted = panelCommand(ke, EditBox::keys());
+            // the text box claims these keys for an undo of its own: they are the window's
+            if (!wanted && text->window() == this && (ke->matches(QKeySequence::Undo) || ke->matches(QKeySequence::Redo))) {
+                e->ignore();
+                return true;
+            }
         }
         if (wanted) {
             e->accept();
@@ -355,10 +373,15 @@ const char *MainWindow::panelCommand(const QKeyEvent *e, std::span<const PanelKe
     // composed text (a dead key, Alt+numpad) has no key: its empty sequence would match every unbound command
     if (e->key() == 0 || e->key() == Qt::Key_unknown) return nullptr;
     const auto key = Qt::Key(e->key() == Qt::Key_Enter ? Qt::Key_Return : e->key());
+    // without translation mode these do nothing: their keys (Ctrl+D, Alt+Down) stay the window's
+    const auto idle = [this](const QByteArrayView id) {
+        return (id == "editNextDoubtful" || id == "editNextUntranslated" || id == "editSetDoubtful") &&
+               !(current() && current()->s().file_info().tl_mode);
+    };
     for (const auto mods : {e->modifiers(), e->modifiers() & ~Qt::KeypadModifier}) {
         const QKeySequence pressed(QKeyCombination(mods, key));
         for (const auto &k : keys)
-            if (auto *a = action(k.id); a && a->shortcuts().contains(pressed)) return k.id;
+            if (auto *a = action(k.id); a && a->shortcuts().contains(pressed) && !idle(k.id)) return k.id;
     }
     return nullptr;
 }

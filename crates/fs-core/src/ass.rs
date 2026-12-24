@@ -49,6 +49,8 @@ pub struct EventEntry {
     pub event: Event,
     /// Shared, not copied, when an edit copies the entry: the undo history keeps both.
     pub orig: Option<Arc<str>>,
+    /// The fields `orig` is in when a later `Format:` line gave others than the section's own.
+    pub format: Option<Arc<Vec<EventField>>>,
     pub ending: LineEnding,
 }
 
@@ -657,11 +659,15 @@ impl Document {
             .find(|s| s.name == name)
     }
 
+    /// The style an edit of `name` means: the last one of that very name, else the last whose
+    /// name differs only in case, which is the same style to Aegisub.
     pub fn style_index(&self, name: &str) -> Option<usize> {
-        self.styles_section()?
-            .entries
-            .iter()
-            .rposition(|e| e.style.name == name)
+        let entries = &self.styles_section()?.entries;
+        let exact = entries.iter().rposition(|e| e.style.name == name);
+        exact.or_else(|| {
+            let name = name.to_lowercase();
+            (entries.iter()).rposition(|e| e.style.name.to_lowercase() == name)
+        })
     }
 
     pub fn add_style(&mut self, style: Style) -> usize {
@@ -788,6 +794,7 @@ impl Document {
                         leading: e.leading.clone(),
                         event,
                         orig: e.orig.clone(),
+                        format: e.format.clone(),
                         ending: e.ending,
                     };
                     Some((i, Arc::new(entry)))
@@ -842,6 +849,7 @@ impl Document {
                 leading: Vec::new(),
                 event,
                 orig: None,
+                format: None,
                 ending: le,
             }),
         );
@@ -902,6 +910,7 @@ impl Document {
                     leading: Vec::new(),
                     event,
                     orig: None,
+                    format: None,
                     ending: le,
                 }));
             }
@@ -981,6 +990,7 @@ impl Document {
             leading: Vec::new(),
             event,
             orig: None,
+            format: None,
             ending: self.default_ending,
         })
     }
@@ -1404,6 +1414,16 @@ impl Parser {
         }
         let first_id = doc.next_id;
         doc.next_id += jobs.len() as EventId;
+        // the formats that are not the section's own (the first in use when it names none)
+        let own = match &doc.sections[i].body {
+            SectionBody::Events(EventSection {
+                format: Some(f), ..
+            }) => &f.fields,
+            _ => &formats[0],
+        };
+        let others: Vec<Option<Arc<Vec<EventField>>>> = (formats.iter())
+            .map(|f| (f != own).then(|| Arc::new(f.clone())))
+            .collect();
         let read = crate::par::map_chunks_mut(jobs, EVENTS_PER_THREAD, |first, jobs| {
             let mut short = Vec::new();
             let entries: Vec<Arc<EventEntry>> = jobs
@@ -1427,6 +1447,7 @@ impl Parser {
                         leading: std::mem::take(&mut job.leading),
                         event,
                         orig: Some(job.text.into()),
+                        format: others[job.format].clone(),
                         ending: job.ending,
                     })
                 })
@@ -1565,13 +1586,29 @@ impl Writer {
                     }
                     self.raws(&s.trailing);
                 }
+                SectionBody::Events(s) if let Some(fmt) = one_format(s, version) => {
+                    self.raws(&s.pre_format);
+                    match &s.format {
+                        Some(f) if f.fields == fmt => {
+                            self.format_line(f.orig.as_deref(), f.ending, || names(&fmt))
+                        }
+                        None if fmt == EventField::default_format(version) => {}
+                        _ => self.format_line(None, self.default_ending, || names(&fmt)),
+                    }
+                    let own = s.format.as_ref().map(|f| &f.fields);
+                    for e in &s.entries {
+                        self.raws_without_formats(&e.leading);
+                        let read_in = e.format.as_deref().or(own);
+                        let line = written_line(e, &fmt, read_in.is_none_or(|f| *f == fmt));
+                        self.line(&line, e.ending);
+                    }
+                    self.raws_without_formats(&s.trailing);
+                }
                 SectionBody::Events(s) => {
                     self.raws(&s.pre_format);
                     let mut fmt = match &s.format {
                         Some(f) => {
-                            self.format_line(f.orig.as_deref(), f.ending, || {
-                                f.fields.iter().map(|x| x.name().to_string()).collect()
-                            });
+                            self.format_line(f.orig.as_deref(), f.ending, || names(&f.fields));
                             f.fields.clone()
                         }
                         None => EventField::default_format(version),
@@ -1583,7 +1620,8 @@ impl Writer {
                             }
                             self.raw(l);
                         }
-                        self.event_entry(e, &fmt);
+                        let line = written_line(e, &fmt, true);
+                        self.line(&line, e.ending);
                     }
                     self.raws(&s.trailing);
                 }
@@ -1668,18 +1706,103 @@ impl Writer {
         self.line(&s, e.ending);
     }
 
-    fn event_entry(&mut self, e: &EventEntry, fmt: &[EventField]) {
-        self.line(&event_line(e, fmt), e.ending);
+    /// The lines before an event but for the `Format:` lines and the second `[Events]` headers.
+    fn raws_without_formats(&mut self, ls: &[RawLine]) {
+        let header = |l: &RawLine| {
+            let t = l.text.trim();
+            t.starts_with('[') && SectionKind::from_header(t).0 == SectionKind::Events
+        };
+        for l in ls.iter().filter(|l| !is_format_line(l) && !header(l)) {
+            self.raw(l);
+        }
     }
+}
+
+fn names(fields: &[EventField]) -> Vec<String> {
+    fields.iter().map(|x| x.name().to_string()).collect()
+}
+
+/// Whether the events' format `fmt` has a place for the field.
+fn has_field(fmt: &[EventField], f: &EventField) -> bool {
+    use EventField::*;
+    match f {
+        Marked => true, // says nothing that is kept
+        MarginV | MarginT => fmt.contains(&MarginV) || fmt.contains(&MarginT),
+        f => fmt.contains(f),
+    }
+}
+
+/// The one format to write a section in when its lines do not fit the `Format:` lines they are
+/// under: after a sort past a later one, or once a line got a value its format has no field for.
+/// None when every line can be written where it is, as nearly always. The format is the first of
+/// the section's own, the later ones and ASS's that has all the fields.
+fn one_format(s: &EventSection, version: AssVersion) -> Option<Vec<EventField>> {
+    let changes = |e: &EventEntry| e.leading.iter().any(is_format_line);
+    let several = (s.entries.iter()).any(|e| e.format.is_some() || changes(e));
+    let usual = EventField::default_format(version);
+    let own = match &s.format {
+        Some(f) => f.fields.clone(),
+        None => usual.clone(),
+    };
+    let lacking: Vec<&EventField> = usual.iter().filter(|f| !has_field(&own, f)).collect();
+    let empty = Event::default();
+    let has_more =
+        |e: &Arc<EventEntry>| (lacking.iter()).any(|f| e.event.get_field(f) != empty.get_field(f));
+    let more = !lacking.is_empty() && s.entries.iter().any(has_more);
+    if !several && !more {
+        return None;
+    }
+    let mut formats = vec![own.clone()];
+    for e in &s.entries {
+        let later = (e.leading.iter().filter_map(raw_format_line))
+            .map(|f| f.split(',').map(EventField::from_name).collect());
+        for f in later.chain(e.format.as_deref().cloned()) {
+            if !formats.contains(&f) {
+                formats.push(f);
+            }
+        }
+    }
+    if more {
+        formats.push(usual);
+    }
+    let mut now = own.clone();
+    let fits = s.entries.iter().all(|e| {
+        if let Some(f) = e.leading.iter().rev().find_map(raw_format_line) {
+            now = f.split(',').map(EventField::from_name).collect();
+        }
+        (e.orig.is_none() || *e.format.as_deref().unwrap_or(&own) == now)
+            && (formats.iter().flatten())
+                .all(|f| has_field(&now, f) || e.event.get_field(f) == empty.get_field(f))
+    });
+    if fits {
+        return None;
+    }
+    let ass = EventField::default_format(AssVersion::Ass);
+    let all = |fmt: &[EventField]| formats.iter().flatten().all(|f| has_field(fmt, f));
+    let whole = formats.iter().chain([&ass]).find(|f| all(f)).cloned();
+    Some(whole.unwrap_or_else(|| {
+        let mut fmt = ass;
+        for f in formats.iter().flatten() {
+            if !has_field(&fmt, f) {
+                fmt.insert(fmt.len() - 1, f.clone()); // before the text, which is last
+            }
+        }
+        fmt
+    }))
 }
 
 /// The line an event is written as under the events' format `fmt`, without its line ending:
 /// the source line when no field of it changed, else its fields with the unchanged ones as
 /// the source spelled them.
 pub fn event_line<'a>(e: &'a EventEntry, fmt: &[EventField]) -> Cow<'a, str> {
+    written_line(e, fmt, e.format.as_deref().is_none_or(|f| f == fmt))
+}
+
+/// [`event_line`]; `as_read`: the source line is in `fmt`, so its fields are the event's.
+fn written_line<'a>(e: &'a EventEntry, fmt: &[EventField], as_read: bool) -> Cow<'a, str> {
     let ev = &e.event;
     // the source line split once: (prefix "Dialogue: ", same kind, fields)
-    let orig = e.orig.as_deref().and_then(|o| {
+    let orig = e.orig.as_deref().filter(|_| as_read).and_then(|o| {
         let (k, p) = split_key(o)?;
         let same_kind = EventKind::from_key(k) == Some(ev.kind);
         Some((o, &o[..p], same_kind, split_fields(&o[p..], fmt.len()).0))
@@ -1907,6 +2030,97 @@ mod tests {
         ] {
             assert_eq!(Document::parse(s).to_ass_string(), s);
         }
+    }
+
+    /// Lines of one format sorted among those of another, or given a value theirs has no field
+    /// for: all are then written in the one format that has every field.
+    #[test]
+    fn lines_moved_past_a_format_line_keep_their_fields() {
+        let full =
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+        let short = "Format: Start, End, Style, Text\n";
+        let late = "3,0:00:03.00,0:00:4.00,Default,Anna,11,12,13,fx,late, 1\n";
+        let early = "0:00:01.00,0:00:02.00,Default,early, 2\n";
+        let written = "0,0:00:01.00,0:00:02.00,Default,,0,0,0,,early, 2\n";
+        let by_start = |src: &str| {
+            let mut d = Document::parse(src);
+            assert_eq!(d.to_ass_string(), src);
+            crate::ops::sort_events(&mut d, crate::ops::SortKey::Start, None);
+            d
+        };
+        let src =
+            format!("[Events]\n{full}Dialogue: {late}; note\n[Events]\n{short}Dialogue: {early}");
+        let mut d = by_start(&src);
+        // the first format has all the fields: its own lines stay as they were spelled
+        let sorted = format!("[Events]\n{full}; note\nDialogue: {written}Dialogue: {late}");
+        assert_eq!(d.to_ass_string(), sorted);
+        let events =
+            |d: &Document| -> Vec<Event> { d.events().iter().map(|e| e.event.clone()).collect() };
+        assert_eq!(events(&Document::parse(&sorted)), events(&d));
+        // with the line that had the Format line before it gone, the fields are known all the same
+        let line3 = "Dialogue: 0:00:00.50,0:00:02.00,Default,first\n";
+        d = by_start(&format!("{src}{line3}"));
+        d.remove_event(1);
+        assert_eq!(events(&Document::parse(&d.to_ass_string())), events(&d));
+
+        // the short format first: the lines are written in the later one
+        let src = format!("[Events]\n{short}Dialogue: {early}{full}Dialogue: {late}");
+        let mut d = Document::parse(&src);
+        assert_eq!(d.to_ass_string(), src);
+        d.event_mut(0).unwrap().text = "changed".into();
+        assert_eq!(d.to_ass_string(), src.replace("early, 2", "changed"));
+        d.event_mut(0).unwrap().actor = "Bob".into();
+        let out = d.to_ass_string();
+        assert!(out.starts_with(&format!("[Events]\n{full}")), "{out}");
+        assert_eq!(out.matches("Format:").count(), 1);
+        assert_eq!(events(&Document::parse(&out)), events(&d));
+
+        // no format has all: one that does is written, with the text last
+        let odd = "Format: Start, End, Mood, Text\n";
+        let src = format!(
+            "[Events]\n{short}Dialogue: 0:00:03.00,0:00:04.00,B,b\n{odd}Dialogue: 0:00:01.00,0:00:02.00,sad,a"
+        );
+        let d = by_start(&src);
+        let out = d.to_ass_string();
+        assert!(
+            out.contains("Effect, Mood, Text\nDialogue: 0,0:00:01.00,0:00:02.00,,,0,0,0,,sad,a\n")
+        );
+        let mut back = events(&Document::parse(&out));
+        back[1].extra.clear(); // an empty Mood, where the line had none
+        assert_eq!(back, events(&d));
+    }
+
+    /// A value for a field the only `Format:` line does not have makes the line whole.
+    #[test]
+    fn a_field_the_format_lacks_is_written_once_a_line_has_it() {
+        let src = "[Events]\nFormat: Start, End, Style, Text\nDialogue: 0:00:01.00,0:00:2.00,Default,a, b\n";
+        let mut d = Document::parse(src);
+        d.event_mut(0).unwrap().text = "a, c".into();
+        assert_eq!(d.to_ass_string(), src.replace("a, b", "a, c"));
+        d.event_mut(0).unwrap().actor = "Bob".into();
+        let out = d.to_ass_string();
+        assert_eq!(out.matches("Format:").count(), 1, "{out}");
+        let back = Document::parse(&out);
+        assert_eq!(back.event(0).unwrap().actor, "Bob");
+        assert_eq!(back.event(0).unwrap().text, "a, c");
+        assert_eq!(back.event(0).unwrap().end.ms(), 2000);
+    }
+
+    #[test]
+    fn a_style_is_found_without_its_case() {
+        let mut d = Document::new();
+        assert_eq!(d.style_index("dEFAULT"), Some(0));
+        let named = |name: &str| Style {
+            name: name.into(),
+            ..Default::default()
+        };
+        d.add_style(named("ŻÓŁW"));
+        assert_eq!(d.style_index("żółw"), Some(1));
+        // a style of that very name comes first
+        d.add_style(named("DEFAULT"));
+        assert_eq!(d.style_index("Default"), Some(0));
+        assert_eq!(d.style_index("default"), Some(2));
+        assert_eq!(d.style_index("Defaul"), None);
     }
 
     /// A line's extradata ids are read off its text and written back before it; a line nothing

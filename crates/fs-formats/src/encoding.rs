@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{Encoding, ISO_8859_2, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1250, WINDOWS_1252};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decoded {
@@ -52,16 +52,88 @@ fn detect_text(bytes: &[u8]) -> (Decoded, Option<&str>) {
     }
     match std::str::from_utf8(bytes) {
         Ok(text) => return (found(UTF_8), Some(text)),
-        // UTF-8 that is only invalid because the final multi-byte sequence was cut
-        Err(e) if e.error_len().is_none() && bytes.len() - e.valid_up_to() < 4 => {
+        // UTF-8 that is only invalid because the final multi-byte sequence was cut. When that is
+        // all that is not ASCII, and starts with a Polish letter of the code pages, it is the end
+        // of `być` or `mogę…`
+        Err(e)
+            if e.error_len().is_none()
+                && !(bytes[..e.valid_up_to()].is_ascii()
+                    && matches!(
+                        bytes[e.valid_up_to()..],
+                        // Ć Ę Ń Ó ć ę ń ó
+                        [0xC6 | 0xCA | 0xD1 | 0xD3 | 0xE6 | 0xEA | 0xF1 | 0xF3, ..]
+                    )) =>
+        {
             return (found(UTF_8), None);
         }
         Err(_) => {}
     }
     let mut det = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
     det.feed(bytes, true);
-    let guess = det.guess(Some(b"pl"), chardetng::Utf8Detection::Deny);
-    (found(guess), None)
+    let guess = |tld| det.guess(tld, chardetng::Utf8Detection::Deny);
+    let mut encoding = guess(Some(b"pl"));
+    if encoding == ISO_8859_2 && is_cp1250_not_iso(bytes) {
+        encoding = WINDOWS_1250;
+    }
+    // the hint takes Western European text for Central European too
+    if [ISO_8859_2, WINDOWS_1250].contains(&encoding)
+        && guess(None) == WINDOWS_1252
+        && is_western(bytes)
+    {
+        encoding = WINDOWS_1252;
+    }
+    (found(encoding), None)
+}
+
+fn count_of(bytes: &[u8], set: &[u8]) -> usize {
+    bytes.iter().filter(|b| set.contains(b)).count()
+}
+
+/// Whether text taken for ISO-8859-2 is Windows-1250. In Polish the two differ in Ą Ś Ź ą ś ź
+/// alone, and a text with no ś, ź or typographic quotes leaves the ą to tell them apart by,
+/// which is ISO's š.
+fn is_cp1250_not_iso(bytes: &[u8]) -> bool {
+    // letters and quotes of Windows-1250, control characters in ISO-8859-2
+    if bytes.iter().any(|b| (0x80..=0x9F).contains(b)) {
+        return true;
+    }
+    // ISO's Ą Ś Ź ą ś ź
+    if count_of(bytes, b"\xA1\xA6\xAC\xB1\xB6\xBC") > 0 {
+        return false;
+    }
+    // Czech and Slovak have the š: their letters (ISO's Š Ť Ž ľ ť ž, and Á Č Í Ď Ř Ů Ý á č ě í ď
+    // ř ů ý of both) against the ones only Polish has (Ł Ż ł ż Ć Ę Ń ć ę ń)
+    let czech = count_of(
+        bytes,
+        b"\xA9\xAB\xAE\xB5\xBB\xBE\xC1\xC8\xCD\xCF\xD8\xD9\xDD\xE1\xE8\xEC\xED\xEF\xF8\xF9\xFD",
+    );
+    let polish = count_of(bytes, b"\xA3\xAF\xB3\xBF\xC6\xCA\xD1\xE6\xEA\xF1");
+    czech == 0 || czech < polish
+}
+
+/// Whether text that Windows-1252 suits has more of that encoding's letters than of the ones
+/// Polish has in Windows-1250 in the same places.
+fn is_western(bytes: &[u8]) -> bool {
+    // Ą Ę Ł Ś Ź Ż Ć ą ę ł ś ź ż ć; ó and ń are ó and ñ
+    const POLISH: &[u8] = b"\xA5\xCA\xA3\x8C\x8F\xAF\xC6\xB9\xEA\xB3\x9C\x9F\xBF\xE6";
+    let mut polish = count_of(bytes, POLISH);
+    let mut western = bytes
+        .iter()
+        .filter(|&&b| {
+            b >= 0xC0 && !POLISH.contains(&b) && !b"\xD1\xD3\xD7\xF1\xF3\xF7".contains(&b)
+        })
+        .count();
+    // a ż before a capital is Spanish: ¿Qué
+    let questions = bytes
+        .windows(2)
+        .filter(|w| w[0] == 0xBF && matches!(w[1], b'A'..=b'Z' | 0xC0..=0xDE))
+        .count();
+    polish -= questions;
+    western += questions;
+    // Õ Û õ û are Hungarian Ő Ű ő ű, unless À Ã Ç È Ê à ã ç è ê ù are about, which it has not
+    let hungarian = count_of(bytes, b"\xD5\xDB\xF5\xFB");
+    let romance = count_of(bytes, b"\xC0\xC3\xC7\xC8\xCA\xE0\xE3\xE7\xE8\xEA\xF9");
+    western > polish && (hungarian == 0 || hungarian < romance)
 }
 
 /// Decode bytes; returns text (BOM removed) and what was detected. When
@@ -172,6 +244,69 @@ mod tests {
         assert_ne!(t, s);
         let (t, d) = decode(&b[..b.len() - 1], None);
         assert_eq!((&*t, d.encoding), ("Zażółć gęślą jaź\u{fffd}", UTF_8));
+    }
+
+    /// What `text` in `enc` is read as.
+    fn read_back(text: &str, enc: &'static Encoding) -> String {
+        let (bytes, _, lacking) = enc.encode(text);
+        assert!(!lacking, "{text}");
+        decode(&bytes, None).0.into_owned()
+    }
+
+    /// An ą with no ś, ź or quotes beside it is not ISO-8859-2's š; the Czech and Slovak š stays.
+    #[test]
+    fn cp1250_or_iso() {
+        for text in [
+            "1\n00:00:01,000 --> 00:00:02,000\nSą tu.\n",
+            "Mąż wrócił?",
+            "Dokąd idą? Tam, gdzie się kąpią.",
+            "Mąż André już tu są ©",
+            "Wróć",
+            "To nie może być",
+            "Nie mogę…",
+            "Zażółć gęślą jaźń",
+        ] {
+            assert_eq!(read_back(text, WINDOWS_1250), text);
+        }
+        for text in ["Są tam ślady", "Weź tę gałąź", "ŁÓDŹ I MĄŻ", "Wróć"] {
+            assert_eq!(read_back(text, ISO_8859_2), text);
+        }
+        for text in [
+            "Příliš žluťoučký kůň úpěl ďábelské ódy.",
+            "Děkuji ti, že jsi přišel.",
+            "Naše město je krásné.",
+            "Ešte chvíľu počkaj, prosím.",
+            "Naše mesto je krásne a veľké.",
+        ] {
+            for enc in [WINDOWS_1250, ISO_8859_2] {
+                assert_eq!(read_back(text, enc), text, "{}", enc.name());
+            }
+        }
+    }
+
+    /// Western European text is not taken for Central European, nor Hungarian for it.
+    #[test]
+    fn cp1252() {
+        for text in [
+            "C'est très bien, mais où est-il allé ?\nJe ne sais pas ce que tu as fait à la fête.",
+            "¿Qué estás haciendo aquí, niño?\n¡Mañana será otro día, señor!\n¿Dónde está?",
+            "Não sei o que você está fazendo.\nTrês corações e uma lição.",
+            "Più tardi lo chiamerò. La città è bella.",
+            "Så er det nok nu! Hør på mig, kære.",
+            "Ich weiß nicht, was du für mich tun könntest.",
+        ] {
+            assert_eq!(read_back(text, WINDOWS_1252), text);
+        }
+        for text in [
+            "Köszönöm, hogy eljöttél.\nEz őrültség! Azonnal el kell mennünk.",
+            "Árvíztűrő tükörfúrógép.",
+        ] {
+            for enc in [WINDOWS_1250, ISO_8859_2] {
+                assert_eq!(read_back(text, enc), text, "{}", enc.name());
+            }
+        }
+        let text = "André, Zoé i Chloé są już żonaci, więc idźcie.";
+        assert_eq!(read_back(text, WINDOWS_1250), text);
     }
 
     #[test]

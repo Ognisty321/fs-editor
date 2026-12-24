@@ -87,6 +87,12 @@ public:
     // whether the scripts (.avs, .vpy) among files a subtitle file brings may run, or a session file
     // with bySession; asks when there are any
     bool trustScripts(const QStringList &files, bool bySession = false);
+    // the network share a path is on, "//host/share" in lower case; empty for a local path
+    static QString share(const QString &path);
+    // Whether the files a subtitle file (or a session file) `by` names may be reached: asks when
+    // some are on a network share it is not on itself. Till then not even their being there is
+    // checked: Windows connects to the host for that, and signs in to it.
+    bool trustShares(const QStringList &files, const QString &by, bool bySession = false);
     void closeAudio();
     void closeVideo();
     QString keyframesPath() const { return m_keyframesPath; } // empty: the video's own

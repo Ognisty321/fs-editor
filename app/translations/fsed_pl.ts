@@ -20,6 +20,10 @@
         <translation>Rodzaj</translation>
     </message>
     <message>
+        <source>No attachments. Attach a font or a graphic to keep it in the subtitle file.</source>
+        <translation>Brak załączników. Załącz czcionkę lub grafikę, aby zapisać ją w pliku napisów.</translation>
+    </message>
+    <message>
         <source>Attach font</source>
         <translation>Załącz czcionkę</translation>
     </message>
@@ -42,6 +46,26 @@
     <message>
         <source>Extract to folder</source>
         <translation>Wyodrębnij do folderu</translation>
+    </message>
+    <message>
+        <source>Replace existing file?</source>
+        <translation>Zastąpić istniejący plik?</translation>
+    </message>
+    <message>
+        <source>The file &quot;%1&quot; already exists. Do you want to replace it?</source>
+        <translation>Plik „%1” już istnieje. Zastąpić go?</translation>
+    </message>
+    <message>
+        <source>Attachment not extracted</source>
+        <translation>Nie wyodrębniono załącznika</translation>
+    </message>
+    <message>
+        <source>Not extracted, because the name is not safe as a file name. Extract each one alone to name its file yourself.
+
+%1</source>
+        <translation>Tych załączników nie wyodrębniono, bo ich nazwy nie są bezpiecznymi nazwami plików. Wyodrębnij każdy z nich osobno, aby wybrać nazwę pliku.
+
+%1</translation>
     </message>
     <message>
         <source>Delete</source>
@@ -204,7 +228,7 @@
     </message>
     <message>
         <source>Commit and use default timing for next line</source>
-        <translation>Zatwierdź i ustaw domyślny czas następnej linii</translation>
+        <translation>Zatwierdź i ustaw domyślny czas następnej linijki</translation>
     </message>
     <message>
         <source>Previous line (syllable in karaoke)</source>
@@ -232,11 +256,11 @@
     </message>
     <message>
         <source>Play line</source>
-        <translation>Odtwarzaj linię</translation>
+        <translation>Odtwarzaj linijkę</translation>
     </message>
     <message>
         <source>Play line (alternative)</source>
-        <translation>Odtwarzaj linię (zastępczo)</translation>
+        <translation>Odtwarzaj linijkę (zastępczo)</translation>
     </message>
     <message>
         <source>Stop</source>
@@ -592,11 +616,15 @@
     </message>
     <message>
         <source>Show the contents of the subtitle line when it was first selected above the edit box. This is sometimes useful when editing subtitles or translating subtitles into another language.</source>
-        <translation>Pokazuje nad polem edycji treść linii z chwili, gdy została zaznaczona po raz pierwszy. Przydaje się przy poprawianiu napisów albo tłumaczeniu ich na inny język.</translation>
+        <translation>Pokazuje nad polem edycji treść linijki z chwili, gdy została zaznaczona po raz pierwszy. Przydaje się przy poprawianiu napisów albo tłumaczeniu ich na inny język.</translation>
     </message>
     <message>
         <source>Turning translation mode off deletes the original text. Continue?</source>
         <translation>Wyłączenie trybu tłumacza usunie tekst oryginału. Kontynuować?</translation>
+    </message>
+    <message>
+        <source>Original text</source>
+        <translation>Tekst oryginalny</translation>
     </message>
     <message>
         <source>Paste the selected</source>
@@ -619,6 +647,10 @@
         <translation>Przenoszenie tagów</translation>
     </message>
     <message>
+        <source>Text before editing</source>
+        <translation>Tekst sprzed edycji</translation>
+    </message>
+    <message>
         <source>Comment</source>
         <translation>Komentarz</translation>
     </message>
@@ -629,6 +661,10 @@
     <message>
         <source>Layer: higher layers are drawn on top</source>
         <translation>Warstwa: wyższe warstwy są rysowane na wierzchu</translation>
+    </message>
+    <message>
+        <source>L. </source>
+        <translation>W. </translation>
     </message>
     <message>
         <source>Start time</source>
@@ -655,12 +691,24 @@
         <translation>Margines lewy</translation>
     </message>
     <message>
+        <source>L </source>
+        <translation>L </translation>
+    </message>
+    <message>
         <source>Right margin</source>
         <translation>Margines prawy</translation>
     </message>
     <message>
+        <source>R </source>
+        <translation>P </translation>
+    </message>
+    <message>
         <source>Vertical margin</source>
         <translation>Margines pionowy</translation>
+    </message>
+    <message>
+        <source>V </source>
+        <translation>V </translation>
     </message>
     <message>
         <source>Effect</source>
@@ -673,6 +721,10 @@
     <message>
         <source>Length: %1     Lines: %2     Ln: %3     Col: %4     Sel: %5     Ch: %6</source>
         <translation>Długość: %1     Linijki: %2     Lin.: %3     Kol.: %4     Zazn.: %5     Zn.: %6</translation>
+    </message>
+    <message>
+        <source>Translation</source>
+        <translation>Tłumaczenie</translation>
     </message>
     <message>
         <source>Line: %1</source>
@@ -693,6 +745,10 @@
     <message>
         <source>Insert a line break</source>
         <translation>Wstaw znak podziału</translation>
+    </message>
+    <message>
+        <source>Reset the text size</source>
+        <translation>Przywróć domyślny rozmiar tekstu</translation>
     </message>
     <message>
         <source>Insert a hard space</source>
@@ -760,7 +816,7 @@
     </message>
     <message>
         <source>Hide the line&apos;s original (in braces)</source>
-        <translation>Ukryj oryginał linii (w nawiasach klamrowych)</translation>
+        <translation>Ukryj oryginał linijki (w nawiasach klamrowych)</translation>
     </message>
     <message>
         <source>Tag button 1</source>
@@ -874,6 +930,10 @@
         <translation>Zamień na</translation>
     </message>
     <message>
+        <source>Browse...</source>
+        <translation>Przeglądaj...</translation>
+    </message>
+    <message>
         <source>Folder</source>
         <translation>Folder</translation>
     </message>
@@ -958,12 +1018,20 @@
         <translation>Znajdź wszystko</translation>
     </message>
     <message>
+        <source>In all open files</source>
+        <translation>W otwartych plikach</translation>
+    </message>
+    <message>
         <source>Find in all open subtitles</source>
         <translation>Znajdź we wszystkich otwartych napisach</translation>
     </message>
     <message>
         <source>Replace in files</source>
         <translation>Zamień w plikach</translation>
+    </message>
+    <message>
+        <source>Stop</source>
+        <translation>Zatrzymaj</translation>
     </message>
     <message>
         <source>Replace next</source>
@@ -1006,6 +1074,10 @@
         <translation>Szukanie w %1...</translation>
     </message>
     <message>
+        <source>; stopped before the end</source>
+        <translation>; zatrzymano przed końcem</translation>
+    </message>
+    <message>
         <source>Replace in every matching file in %1?
 
 Each file changed is first copied to %2</source>
@@ -1023,7 +1095,11 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
     </message>
     <message>
         <source>Replaced %1 times in %2 files.</source>
-        <translation>Zamieniono %1 razy w %2 plikach.</translation>
+        <translation>Zamiany: %1, zmienione pliki: %2.</translation>
+    </message>
+    <message>
+        <source>Stopped before the end.</source>
+        <translation>Zatrzymano przed końcem.</translation>
     </message>
     <message>
         <source>The files as they were: %1</source>
@@ -1081,6 +1157,30 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
 <context>
     <name>FontCollectorDialog</name>
     <message>
+        <source>MISSING</source>
+        <translation>BRAK</translation>
+    </message>
+    <message>
+        <source>FAUX</source>
+        <translation>SYMULOWANA</translation>
+    </message>
+    <message>
+        <source>OK</source>
+        <translation>OK</translation>
+    </message>
+    <message>
+        <source>italic</source>
+        <translation>kursywa</translation>
+    </message>
+    <message>
+        <source>(attached)</source>
+        <translation>(z wideo)</translation>
+    </message>
+    <message>
+        <source>missing glyphs:</source>
+        <translation>brakujące znaki:</translation>
+    </message>
+    <message>
         <source>Fonts collector</source>
         <translation>Kolekcjoner czcionek</translation>
     </message>
@@ -1103,6 +1203,10 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
     <message>
         <source>Copy fonts to</source>
         <translation>Kopiuj czcionki do</translation>
+    </message>
+    <message>
+        <source>Check lists the fonts the subtitles use and where each was found.</source>
+        <translation>Sprawdź pokaże czcionki użyte w napisach i miejsce, w którym je znaleziono.</translation>
     </message>
     <message>
         <source>Check</source>
@@ -1224,8 +1328,16 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
         <translation>Tekst</translation>
     </message>
     <message>
+        <source>Drop subtitles or a video here</source>
+        <translation>Upuść tu napisy albo wideo</translation>
+    </message>
+    <message>
+        <source>Drop subtitles or a video here, or press %1</source>
+        <translation>Upuść tu napisy albo wideo lub naciśnij %1</translation>
+    </message>
+    <message>
         <source>Add lines</source>
-        <translation>Dodaj linie</translation>
+        <translation>Dodaj linijki</translation>
     </message>
     <message>
         <source>Copy tree</source>
@@ -1240,12 +1352,16 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
         <translation>Drzewko</translation>
     </message>
     <message>
+        <source>Select at least two lines to join them</source>
+        <translation>Zaznacz co najmniej dwie linijki, żeby je złączyć</translation>
+    </message>
+    <message>
         <source>Description:</source>
         <translation>Opis:</translation>
     </message>
     <message>
         <source>Select tree lines</source>
-        <translation>Zaznacz linie drzewka</translation>
+        <translation>Zaznacz linijki drzewka</translation>
     </message>
     <message>
         <source>Remove tree</source>
@@ -1254,10 +1370,6 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
     <message>
         <source>Select two lines to swap them</source>
         <translation>Zaznacz dwie linijki, żeby je zamienić</translation>
-    </message>
-    <message>
-        <source>Select from 2 to 20 lines to join them</source>
-        <translation>Zaznacz od 2 do 20 linijek, żeby je złączyć</translation>
     </message>
     <message>
         <source>Insert lines</source>
@@ -1379,15 +1491,15 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
     </message>
     <message>
         <source>Two tags are named &quot;%1&quot;.</source>
-        <translation>Dwa tagi nazywają się &quot;%1&quot;.</translation>
+        <translation>Dwa tagi nazywają się „%1”.</translation>
     </message>
     <message>
         <source>&quot;%1&quot; needs a tag.</source>
-        <translation>&quot;%1&quot; musi mieć tag.</translation>
+        <translation>„%1” musi mieć tag.</translation>
     </message>
     <message>
         <source>The minimum of &quot;%1&quot; is not below its maximum.</source>
-        <translation>Minimum &quot;%1&quot; nie jest mniejsze od maksimum.</translation>
+        <translation>Minimum „%1” nie jest mniejsze od maksimum.</translation>
     </message>
 </context>
 <context>
@@ -1401,10 +1513,6 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
         <translation>Tekst</translation>
     </message>
     <message>
-        <source>Styles</source>
-        <translation>Style</translation>
-    </message>
-    <message>
         <source>Attempt to interpolate kanji</source>
         <translation>Próbuj interpolować kanji</translation>
     </message>
@@ -1415,10 +1523,6 @@ Każdy zmieniany plik jest najpierw kopiowany do %2</translation>
     <message>
         <source>Dest:</source>
         <translation>Cel:</translation>
-    </message>
-    <message>
-        <source>Commands</source>
-        <translation>Komendy</translation>
     </message>
     <message>
         <source>Start</source>
@@ -1465,6 +1569,10 @@ Backspace: unlink the last group</source>
 Góra / Dół: dłuższe / krótsze zaznaczenie źródła
 Enter: połącz lub zatwierdź linijkę, gdy wszystko jest połączone
 Backspace: rozłącz ostatnią grupę</translation>
+    </message>
+    <message>
+        <source>Choose the source and destination styles, then click Start.</source>
+        <translation>Wybierz styl źródłowy i docelowy, potem kliknij Start.</translation>
     </message>
     <message>
         <source>Group all of the source text.</source>
@@ -1528,6 +1636,10 @@ Backspace: rozłącz ostatnią grupę</translation>
     <message>
         <source>Turn off comparison</source>
         <translation>Wyłącz porównanie</translation>
+    </message>
+    <message>
+        <source>Only ASS subtitles can hold a translation</source>
+        <translation>Tryb tłumaczenia działa tylko w napisach ASS</translation>
     </message>
     <message>
         <source>Subtitles in the video</source>
@@ -1594,6 +1706,10 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>&amp;Plik</translation>
     </message>
     <message>
+        <source>Open subtitles...</source>
+        <translation>Otwórz napisy...</translation>
+    </message>
+    <message>
         <source>Open subtitles</source>
         <translation>Otwórz napisy</translation>
     </message>
@@ -1632,6 +1748,10 @@ Backspace: rozłącz ostatnią grupę</translation>
     <message>
         <source>Subtitles to load:</source>
         <translation>Napisy do wczytania:</translation>
+    </message>
+    <message>
+        <source>Save translation...</source>
+        <translation>Zapisz tłumaczenie...</translation>
     </message>
     <message>
         <source>Save translation</source>
@@ -1734,10 +1854,6 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Zapisuj napisy z nazwą wideo</translation>
     </message>
     <message>
-        <source>Open autosave</source>
-        <translation>Otwórz autozapis</translation>
-    </message>
-    <message>
         <source>Remove temporary files</source>
         <translation>Usuń pliki tymczasowe</translation>
     </message>
@@ -1748,6 +1864,10 @@ Backspace: rozłącz ostatnią grupę</translation>
     <message>
         <source>WebVTT (*.vtt)</source>
         <translation>WebVTT (*.vtt)</translation>
+    </message>
+    <message>
+        <source>Open autosave...</source>
+        <translation>Otwórz autozapis...</translation>
     </message>
     <message>
         <source>Log</source>
@@ -1798,10 +1918,6 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Ustawienia</translation>
     </message>
     <message>
-        <source>Hotkeys...</source>
-        <translation>Skróty klawiszowe...</translation>
-    </message>
-    <message>
         <source>Exit</source>
         <translation>Wyjście</translation>
     </message>
@@ -1819,7 +1935,7 @@ Backspace: rozłącz ostatnią grupę</translation>
     </message>
     <message>
         <source>The lines as last saved are not in the history any more</source>
-        <translation>W historii nie ma już linii z ostatniego zapisu</translation>
+        <translation>W historii nie ma już linijek z ostatniego zapisu</translation>
     </message>
     <message>
         <source>Redo</source>
@@ -1842,16 +1958,8 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Wklej linijki</translation>
     </message>
     <message>
-        <source>Find and replace</source>
-        <translation>Znajdź i zamień</translation>
-    </message>
-    <message>
-        <source>Find</source>
-        <translation>Znajdź</translation>
-    </message>
-    <message>
         <source>Find next</source>
-        <translation>Znajdź następny</translation>
+        <translation>Znajdź następne</translation>
     </message>
     <message>
         <source>Correct minor errors...</source>
@@ -1864,10 +1972,6 @@ Backspace: rozłącz ostatnią grupę</translation>
     <message>
         <source>End time</source>
         <translation>Czas końcowy</translation>
-    </message>
-    <message>
-        <source>Styles</source>
-        <translation>Style</translation>
     </message>
     <message>
         <source>Actor</source>
@@ -1890,8 +1994,20 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Sortuj wszystkie linijki</translation>
     </message>
     <message>
-        <source>Select lines</source>
-        <translation>Zaznacz linijki</translation>
+        <source>Find and replace...</source>
+        <translation>Znajdź i zamień...</translation>
+    </message>
+    <message>
+        <source>Find...</source>
+        <translation>Znajdź...</translation>
+    </message>
+    <message>
+        <source>Style</source>
+        <translation>Styl</translation>
+    </message>
+    <message>
+        <source>Select lines...</source>
+        <translation>Zaznacz linijki...</translation>
     </message>
     <message>
         <source>Lines</source>
@@ -2035,7 +2151,7 @@ Backspace: rozłącz ostatnią grupę</translation>
     </message>
     <message>
         <source>Recombine lines</source>
-        <translation>Rozplącz linijki</translation>
+        <translation>Połącz ponownie linijki</translation>
     </message>
     <message>
         <source>Split lines by karaoke</source>
@@ -2066,6 +2182,10 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>&amp;Wideo</translation>
     </message>
     <message>
+        <source>Open video...</source>
+        <translation>Otwórz wideo...</translation>
+    </message>
+    <message>
         <source>Open video</source>
         <translation>Otwórz wideo</translation>
     </message>
@@ -2080,6 +2200,10 @@ Backspace: rozłącz ostatnią grupę</translation>
     <message>
         <source>Play the current line</source>
         <translation>Odtwórz aktywną linijkę</translation>
+    </message>
+    <message>
+        <source>Open keyframes...</source>
+        <translation>Otwórz klatki kluczowe...</translation>
     </message>
     <message>
         <source>Open keyframes</source>
@@ -2110,10 +2234,6 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Otwórz kody czasowe...</translation>
     </message>
     <message>
-        <source>Open a video first</source>
-        <translation>Najpierw otwórz wideo</translation>
-    </message>
-    <message>
         <source>Open timecodes</source>
         <translation>Otwórz kody czasowe</translation>
     </message>
@@ -2134,12 +2254,8 @@ Backspace: rozłącz ostatnią grupę</translation>
         <translation>Zamknij kody czasowe</translation>
     </message>
     <message>
-        <source>Open dummy video</source>
-        <translation>Otwórz dummy wideo</translation>
-    </message>
-    <message>
         <source>Dummy video</source>
-        <translation>Dummy wideo</translation>
+        <translation>Zastępcze wideo</translation>
     </message>
     <message>
         <source>SD fullscreen</source>
@@ -2214,7 +2330,7 @@ Length: %10 frames (%11)
 Decoder: BestSource
 Color matrix: %12</source>
         <translation>Nazwa pliku: %1
-FPS: %2%3
+Klatkaż: %2%3
 Rozdzielczość: %4x%5 (%6:%7)
 Proporcje piksela: %8:%9
 Długość: %10 klatek (%11)
@@ -2263,7 +2379,7 @@ Macierz kolorów: %12</translation>
     </message>
     <message>
         <source>Spectrum display</source>
-        <translation>Widok widma</translation>
+        <translation>Widok spektrum</translation>
     </message>
     <message>
         <source>Waveform display</source>
@@ -2292,20 +2408,48 @@ Macierz kolorów: %12</translation>
 %1</translation>
     </message>
     <message>
+        <source>Fonts collector...</source>
+        <translation>Kolekcjoner czcionek...</translation>
+    </message>
+    <message>
+        <source>Resample subtitles...</source>
+        <translation>Zmień rozdzielczość napisów...</translation>
+    </message>
+    <message>
+        <source>Attachments</source>
+        <translation>Załączniki</translation>
+    </message>
+    <message>
+        <source>Kanji timer</source>
+        <translation>Timing kanji</translation>
+    </message>
+    <message>
+        <source>Styling assistant</source>
+        <translation>Asystent stylów</translation>
+    </message>
+    <message>
         <source>Styling assistant keys</source>
         <translation>Klawisze asystenta stylów</translation>
     </message>
     <message>
-        <source>Translation assistant...</source>
-        <translation>Asystent tłumaczenia...</translation>
+        <source>Translation assistant</source>
+        <translation>Asystent tłumaczenia</translation>
+    </message>
+    <message>
+        <source>Paste translation from file...</source>
+        <translation>Wklej tłumaczenie z pliku...</translation>
+    </message>
+    <message>
+        <source>Paste translation from file</source>
+        <translation>Wklej tłumaczenie z pliku</translation>
+    </message>
+    <message>
+        <source>Spell checker</source>
+        <translation>Sprawdzanie pisowni</translation>
     </message>
     <message>
         <source>Translation assistant keys</source>
         <translation>Klawisze asystenta tłumaczenia</translation>
-    </message>
-    <message>
-        <source>Check for updates...</source>
-        <translation>Sprawdź aktualizacje...</translation>
     </message>
     <message>
         <source>&lt;b&gt;FS Editor %1&lt;/b&gt;&lt;br&gt;ASS/SSA subtitle editor.&lt;br&gt;Licensed under BSD-3-Clause.&lt;br&gt;Layout modelled on Kainote, automation compatible with Aegisub Automation 4.</source>
@@ -2333,11 +2477,11 @@ Macierz kolorów: %12</translation>
     </message>
     <message>
         <source>Each of these keys runs the command:</source>
-        <translation>Każdy z tych klawiszy uruchamia komendę:</translation>
+        <translation>Każdy z tych klawiszy uruchamia polecenie:</translation>
     </message>
     <message>
         <source>Loading the autoload scripts...</source>
-        <translation>Wczytywanie skryptów autoload...</translation>
+        <translation>Wczytywanie skryptów autoładowania...</translation>
     </message>
     <message>
         <source>Reloaded %1</source>
@@ -2369,15 +2513,15 @@ Macierz kolorów: %12</translation>
     </message>
     <message>
         <source>Lines:</source>
-        <translation>Linie:</translation>
+        <translation>Linijki:</translation>
     </message>
     <message>
         <source>From the selected line</source>
-        <translation>Od zaznaczonej linii</translation>
+        <translation>Od zaznaczonej linijki</translation>
     </message>
     <message>
         <source>Lines of the styles</source>
-        <translation>Linie ze stylów</translation>
+        <translation>Linijki o stylach</translation>
     </message>
     <message>
         <source>Styles, separated by commas</source>
@@ -2389,7 +2533,7 @@ Macierz kolorów: %12</translation>
     </message>
     <message>
         <source>Line</source>
-        <translation>Linia</translation>
+        <translation>Linijka</translation>
     </message>
     <message>
         <source>Text</source>
@@ -2401,7 +2545,7 @@ Macierz kolorów: %12</translation>
     </message>
     <message>
         <source>No lines to correct</source>
-        <translation>Brak linii do poprawienia</translation>
+        <translation>Brak linijek do poprawienia</translation>
     </message>
     <message>
         <source>Errors found: %1</source>
@@ -2445,7 +2589,7 @@ Macierz kolorów: %12</translation>
     </message>
     <message>
         <source>; the lines changed since the search were left</source>
-        <translation>; linie zmienione od wyszukania pominięto</translation>
+        <translation>; linijki zmienione od wyszukania pominięto</translation>
     </message>
     <message>
         <source>Edit</source>
@@ -2559,19 +2703,19 @@ Pełna ścieżka: %3</translation>
     </message>
     <message>
         <source>Automatically wrap long lines (ASS)</source>
-        <translation>Automatycznie zawijaj długie linie (ASS)</translation>
+        <translation>Automatycznie zawijaj długie linijki (ASS)</translation>
     </message>
     <message>
         <source>Automatically wrap long lines (Balanced)</source>
-        <translation>Automatycznie zawijaj długie linie (równo)</translation>
+        <translation>Automatycznie zawijaj długie linijki (równo)</translation>
     </message>
     <message>
         <source>Abort if any lines are too long</source>
-        <translation>Przerwij, jeśli jakaś linia jest za długa</translation>
+        <translation>Przerwij, jeśli jakaś linijka jest za długa</translation>
     </message>
     <message>
         <source>Skip lines that are too long</source>
-        <translation>Pomiń za długie linie</translation>
+        <translation>Pomiń za długie linijki</translation>
     </message>
     <message>
         <source>Translate alignments</source>
@@ -2599,11 +2743,11 @@ Pełna ścieżka: %3</translation>
     </message>
     <message>
         <source>Line wrapping:</source>
-        <translation>Zawijanie linii:</translation>
+        <translation>Zawijanie linijek:</translation>
     </message>
     <message>
         <source>Max. line length:</source>
-        <translation>Maks. długość linii:</translation>
+        <translation>Maks. długość linijki:</translation>
     </message>
     <message>
         <source>Time code offset:</source>
@@ -2615,7 +2759,7 @@ Pełna ścieżka: %3</translation>
     </message>
     <message>
         <source>FPS</source>
-        <translation>FPS</translation>
+        <translation>Klatkaż</translation>
     </message>
     <message>
         <source>MPEG-4 Streaming Text (*.ttxt)</source>
@@ -2672,6 +2816,10 @@ Pełna ścieżka: %3</translation>
     <message>
         <source>Remove all older files</source>
         <translation>Usuń wszystkie starsze pliki</translation>
+    </message>
+    <message>
+        <source>Remove the files last changed before %2 (%1 in all)?</source>
+        <translation>Usunąć pliki zmienione ostatnio przed %2 (liczba: %1)?</translation>
     </message>
     <message>
         <source>Remove every autosave, index, compiled script and backup file?</source>
@@ -2744,6 +2892,10 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
     <message>
         <source>Remove temporary files...</source>
         <translation>Usuń pliki tymczasowe...</translation>
+    </message>
+    <message>
+        <source>Open dummy video...</source>
+        <translation>Otwórz dummy wideo...</translation>
     </message>
     <message>
         <source>Duration</source>
@@ -2858,10 +3010,6 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
         <translation>Pokaż maskę overscanu</translation>
     </message>
     <message>
-        <source>Video details...</source>
-        <translation>Szczegóły wideo...</translation>
-    </message>
-    <message>
         <source>Video details</source>
         <translation>Szczegóły wideo</translation>
     </message>
@@ -2900,6 +3048,10 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
     <message>
         <source>&amp;Audio</source>
         <translation>&amp;Audio</translation>
+    </message>
+    <message>
+        <source>Open audio...</source>
+        <translation>Otwórz audio...</translation>
     </message>
     <message>
         <source>Open audio</source>
@@ -2975,7 +3127,7 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
     </message>
     <message>
         <source>Hide lines with styles</source>
-        <translation>Ukryj linie ze stylami</translation>
+        <translation>Ukryj linijki ze stylami</translation>
     </message>
     <message>
         <source>Hide comments</source>
@@ -3018,8 +3170,8 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
         <translation>Stwórz drzewko</translation>
     </message>
     <message>
-        <source>Paste translation text</source>
-        <translation>Wklej tekst tłumaczenia</translation>
+        <source>Paste translation text...</source>
+        <translation>Wklej tekst tłumaczenia...</translation>
     </message>
     <message>
         <source>&amp;Subtitles</source>
@@ -3055,7 +3207,7 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
     </message>
     <message>
         <source>Set FPS from video</source>
-        <translation>Ustaw FPS z wideo</translation>
+        <translation>Ustaw klatkaż z wideo</translation>
     </message>
     <message>
         <source>Select two lines and open a video</source>
@@ -3063,19 +3215,11 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
     </message>
     <message>
         <source>Change frame rate...</source>
-        <translation>Zmień FPS...</translation>
+        <translation>Zmień klatkaż...</translation>
     </message>
     <message>
         <source>Change frame rate</source>
-        <translation>Zmień FPS</translation>
-    </message>
-    <message>
-        <source>Fonts collector</source>
-        <translation>Kolekcjoner czcionek</translation>
-    </message>
-    <message>
-        <source>Resample subtitles</source>
-        <translation>Zmień rozdzielczość napisów</translation>
+        <translation>Zmień klatkaż</translation>
     </message>
     <message>
         <source>Snap to scene</source>
@@ -3084,22 +3228,6 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
     <message>
         <source>Shift to current frame</source>
         <translation>Przesuń do bieżącej klatki</translation>
-    </message>
-    <message>
-        <source>Attachments...</source>
-        <translation>Załączniki...</translation>
-    </message>
-    <message>
-        <source>Kanji timer...</source>
-        <translation>Kanji timer...</translation>
-    </message>
-    <message>
-        <source>Styling assistant...</source>
-        <translation>Pomocnik stylizowania...</translation>
-    </message>
-    <message>
-        <source>Translation matching...</source>
-        <translation>Dopasowywanie tłumaczenia...</translation>
     </message>
     <message>
         <source>Translation matching</source>
@@ -3115,63 +3243,59 @@ Można nim też dopasować napisy do wideo o innej prędkości, np. przy przyspi
     </message>
     <message>
         <source>Insert line</source>
-        <translation>Dodaj linię</translation>
+        <translation>Dodaj linijkę</translation>
     </message>
     <message>
         <source>Inserts an empty line before the selected one.
 The original moves down.
 Set the times of the inserted line.</source>
         <translation>Dodaje pustą linijkę przed zaznaczoną.
-Oryginał idzie w dół.
-Dodanej linii należy ustawić czasy.</translation>
+Oryginał przesuwa się w dół.
+Dodanej linijce ustaw czasy.</translation>
     </message>
     <message>
         <source>Inserts an empty translation at the selected line.
 The translation moves down.</source>
         <translation>Dodaje puste tłumaczenie w zaznaczonej linijce.
-Tłumaczenie idzie w dół.</translation>
+Tłumaczenie przesuwa się w dół.</translation>
     </message>
     <message>
         <source>Join lines</source>
-        <translation>Złącz linie</translation>
+        <translation>Złącz linijki</translation>
     </message>
     <message>
         <source>Joins the next line with the selected one.
 The original moves up.</source>
         <translation>Złącza następną linijkę z zaznaczoną.
-Oryginał idzie do góry.</translation>
+Oryginał przesuwa się w górę.</translation>
     </message>
     <message>
         <source>Joins the next translation with the selected one.
 The translation moves up.</source>
         <translation>Złącza następne tłumaczenie z zaznaczonym.
-Tłumaczenie idzie do góry.</translation>
+Tłumaczenie przesuwa się w górę.</translation>
     </message>
     <message>
         <source>Delete line</source>
-        <translation>Usuń linię</translation>
+        <translation>Usuń linijkę</translation>
     </message>
     <message>
         <source>Deletes the selected line.
 The original moves up.</source>
         <translation>Usuwa zaznaczoną linijkę.
-Oryginał idzie do góry.</translation>
+Oryginał przesuwa się w górę.</translation>
     </message>
     <message>
         <source>Deletes the translation of the selected line.
 The translation moves up.</source>
         <translation>Usuwa tłumaczenie zaznaczonej linijki.
-Tłumaczenie idzie do góry.</translation>
+Tłumaczenie przesuwa się w górę.</translation>
     </message>
     <message>
         <source>Original: the timed subtitles the pasted dialogue is matched against, removed afterwards.
 Translation: the pasted text, which takes the original&apos;s timing.</source>
         <translation>Oryginał: napisy z właściwym timingiem, do których dopasowuje się wklejone dialogi; później są usuwane.
 Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
-    </message>
-    <message>
-        <source>Spell checker...</source>
-        <translation>Sprawdzanie pisowni...</translation>
     </message>
     <message>
         <source>Underline misspelled words</source>
@@ -3198,16 +3322,16 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
         <translation>Au&amp;tomatyzacja</translation>
     </message>
     <message>
-        <source>Automation manager...</source>
-        <translation>Menedżer automatyzacji...</translation>
-    </message>
-    <message>
         <source>&amp;Help</source>
         <translation>Pomo&amp;c</translation>
     </message>
     <message>
         <source>Help</source>
         <translation>Pomoc</translation>
+    </message>
+    <message>
+        <source>Check for updates</source>
+        <translation>Sprawdź aktualizacje</translation>
     </message>
     <message>
         <source>About</source>
@@ -3239,7 +3363,7 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
     </message>
     <message>
         <source>Recently opened timecodes</source>
-        <translation>Ostatnio otwarte timecodes</translation>
+        <translation>Ostatnio otwarte kody czasowe</translation>
     </message>
     <message>
         <source>(empty)</source>
@@ -3314,6 +3438,26 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
         <translation>Rozdzielczość napisów</translation>
     </message>
     <message>
+        <source>Length %1</source>
+        <translation>Długość %1</translation>
+    </message>
+    <message>
+        <source>%1 fps</source>
+        <translation>%1 kl./s</translation>
+    </message>
+    <message>
+        <source>Video %1×%2</source>
+        <translation>Wideo %1×%2</translation>
+    </message>
+    <message>
+        <source>Subtitles %1×%2</source>
+        <translation>Napisy %1×%2</translation>
+    </message>
+    <message>
+        <source>The subtitle resolution is not the video&apos;s (%1×%2)</source>
+        <translation>Rozdzielczość napisów jest inna niż rozdzielczość wideo (%1×%2)</translation>
+    </message>
+    <message>
         <source>Video file</source>
         <translation>Plik wideo</translation>
     </message>
@@ -3324,10 +3468,6 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
     <message>
         <source>Confirm</source>
         <translation>Potwierdź</translation>
-    </message>
-    <message>
-        <source>Translation mode is off</source>
-        <translation>Tryb tłumacza jest wyłączony</translation>
     </message>
     <message>
         <source>Paste translation</source>
@@ -3506,6 +3646,10 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
         <translation>Zaznaczone linijki</translation>
     </message>
     <message>
+        <source>Tick the rules and click Find errors.</source>
+        <translation>Zaznacz reguły i kliknij „Znajdź błędy”.</translation>
+    </message>
+    <message>
         <source>Replace</source>
         <translation>Zamień</translation>
     </message>
@@ -3522,6 +3666,10 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
         <translation>Menedżer automatyzacji</translation>
     </message>
     <message>
+        <source>Load script...</source>
+        <translation>Wczytaj skrypt...</translation>
+    </message>
+    <message>
         <source>Name</source>
         <translation>Nazwa</translation>
     </message>
@@ -3536,6 +3684,18 @@ Tłumaczenie: wklejony tekst, który przejmuje timing oryginału.</translation>
     <message>
         <source>Compare subtitles</source>
         <translation>Porównaj napisy</translation>
+    </message>
+    <message>
+        <source>Source</source>
+        <translation>Źródło</translation>
+    </message>
+    <message>
+        <source>Autoload</source>
+        <translation>Autoładowanie</translation>
+    </message>
+    <message>
+        <source>File</source>
+        <translation>Z pliku</translation>
     </message>
     <message>
         <source>Add</source>
@@ -3871,6 +4031,10 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
         <translation>Zaznacz linijki</translation>
     </message>
     <message>
+        <source>Search</source>
+        <translation>Szukaj</translation>
+    </message>
+    <message>
         <source>With</source>
         <translation>Zawiera</translation>
     </message>
@@ -3923,12 +4087,20 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
         <translation>Dokładne dopasowanie</translation>
     </message>
     <message>
+        <source>Kinds of lines</source>
+        <translation>Rodzaj linijek</translation>
+    </message>
+    <message>
         <source>Dialogue</source>
         <translation>Dialogi</translation>
     </message>
     <message>
         <source>Comments</source>
         <translation>Komentarze</translation>
+    </message>
+    <message>
+        <source>Selection</source>
+        <translation>Zaznaczenie</translation>
     </message>
     <message>
         <source>Add to selection</source>
@@ -3939,8 +4111,12 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
         <translation>Odznacz</translation>
     </message>
     <message>
-        <source>Set selection</source>
-        <translation>Zaznacz</translation>
+        <source>New selection</source>
+        <translation>Nowe zaznaczenie</translation>
+    </message>
+    <message>
+        <source>No lines selected, only the active one is left</source>
+        <translation>Nie zaznaczono żadnej linijki, została tylko aktywna</translation>
     </message>
     <message>
         <source>Intersect with selection</source>
@@ -3990,6 +4166,10 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
 <context>
     <name>SettingsDialog</name>
     <message>
+        <source>%1 (not available)</source>
+        <translation>%1 (niedostępne)</translation>
+    </message>
+    <message>
         <source>Settings</source>
         <translation>Ustawienia</translation>
     </message>
@@ -4023,7 +4203,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>The file&apos;s own</source>
-        <translation>Własny pliku</translation>
+        <translation>Z pliku</translation>
     </message>
     <message>
         <source>Style of subtitles converted to ASS</source>
@@ -4031,15 +4211,15 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Tags put before each line converted to ASS</source>
-        <translation>Tagi wstawiane na początku linii przy konwersji do ASS</translation>
+        <translation>Tagi wstawiane na początku linijki przy konwersji do ASS</translation>
     </message>
     <message>
         <source>New end times by the length of the text</source>
-        <translation>Nowe czasy końca według długości tekstu</translation>
+        <translation>Nowe czasy końcowe według długości tekstu</translation>
     </message>
     <message>
         <source>Time per character (TMP always gets new end times)</source>
-        <translation>Czas na znak (TMP zawsze dostaje nowe czasy końca)</translation>
+        <translation>Czas na znak (TMP zawsze dostaje nowe czasy końcowe)</translation>
     </message>
     <message>
         <source>MicroDVD frame rate without a video</source>
@@ -4110,8 +4290,8 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
         <translation>Zmień i wyłącz potwierdzenie</translation>
     </message>
     <message>
-        <source>Editor</source>
-        <translation>Edytor</translation>
+        <source>General</source>
+        <translation>Ogólne</translation>
     </message>
     <message>
         <source>Subtitles</source>
@@ -4143,7 +4323,11 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Subtitle files of the types ticked open in this program. A program picked for a type in Explorer stays its default; this one is then in its &quot;Open with&quot; list.</source>
-        <translation>Pliki napisów zaznaczonych typów otwierają się w tym programie. Program wybrany dla typu w Eksploratorze pozostaje domyślnym; ten jest wtedy na jego liście &quot;Otwórz za pomocą&quot;.</translation>
+        <translation>Pliki napisów zaznaczonych typów otwierają się w tym programie. Program wybrany dla typu w Eksploratorze pozostaje domyślnym; ten jest wtedy na jego liście „Otwórz za pomocą”.</translation>
+    </message>
+    <message>
+        <source>Browse...</source>
+        <translation>Przeglądaj...</translation>
     </message>
     <message>
         <source>Save UI state in subtitles files</source>
@@ -4159,7 +4343,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Check for a newer version at startup (once a day, asks github.com)</source>
-        <translation>Sprawdzaj przy starcie, czy jest nowsza wersja (raz dziennie, pyta github.com)</translation>
+        <translation>Sprawdzaj przy starcie, czy jest nowsza wersja (raz dziennie, łączy się z github.com)</translation>
     </message>
     <message>
         <source>Syntax highlighting in the edit box</source>
@@ -4171,15 +4355,15 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Show keyframes in the seek bar</source>
-        <translation>Klatki kluczowe na pasku przewijania</translation>
+        <translation>Pokazuj klatki kluczowe na pasku przewijania</translation>
     </message>
     <message>
         <source>Only show visual tools when the mouse is over the video</source>
-        <translation>Narzędzia wizualne tylko z myszą nad wideo</translation>
+        <translation>Pokazuj narzędzia wizualne tylko, gdy mysz jest nad wideo</translation>
     </message>
     <message>
         <source>Show keyframes in the audio in karaoke mode</source>
-        <translation>Klatki kluczowe w audio w trybie karaoke</translation>
+        <translation>Pokazuj klatki kluczowe w audio w trybie karaoke</translation>
     </message>
     <message>
         <source>A click in the grid moves the keyboard focus there</source>
@@ -4187,11 +4371,11 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Open subtitles in the current tab, in place of its subtitles</source>
-        <translation>Otwieraj napisy w bieżącej karcie, w miejsce jej napisów</translation>
+        <translation>Otwieraj napisy w bieżącej zakładce, zamiast jej napisów</translation>
     </message>
     <message>
-        <source>Enter in the times stays on the line</source>
-        <translation>Enter w polach czasu zostaje na linii</translation>
+        <source>Enter in a time field applies the time without going to the next line</source>
+        <translation>Enter w polu czasu zatwierdza czas i zostaje na linijce</translation>
     </message>
     <message>
         <source>Spelling suggestions on a double click on a misspelled word</source>
@@ -4199,47 +4383,47 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>A left click on a colour button opens the colour sampler, a right click the colour picker</source>
-        <translation>Lewy klik na przycisku koloru otwiera próbnik koloru, prawy okno wyboru koloru</translation>
+        <translation>Lewy klik w przycisk koloru otwiera próbnik koloru, prawy okno wyboru koloru</translation>
     </message>
     <message>
         <source>Center the active line in the grid when it changes</source>
-        <translation>Wyśrodkowuj aktywną linię w siatce, gdy się zmienia</translation>
+        <translation>Wyśrodkowuj aktywną linijkę w siatce, gdy się zmienia</translation>
     </message>
     <message>
         <source>Duplicated lines leave the originals selected</source>
-        <translation>Po duplikowaniu linii zaznaczone zostają oryginały</translation>
+        <translation>Po duplikowaniu linijek zaznaczone zostają oryginały</translation>
     </message>
     <message>
         <source>A left click pauses the video</source>
-        <translation>Lewy przycisk myszy pauzuje wideo</translation>
+        <translation>Lewy klik wstrzymuje wideo</translation>
     </message>
     <message>
         <source>Open a video at the active line when the subtitles saved no position</source>
-        <translation>Otwieraj wideo na aktywnej linii, gdy napisy nie zapisały pozycji</translation>
+        <translation>Otwieraj wideo w miejscu aktywnej linijki, gdy w napisach nie zapisano pozycji</translation>
     </message>
     <message>
-        <source>Full screen for a video opened alone with the program</source>
-        <translation>Pełny ekran dla samego wideo otwartego z programem</translation>
+        <source>Open in full screen when started with only a video</source>
+        <translation>Pełny ekran po uruchomieniu programu z samym wideo</translation>
     </message>
     <message>
-        <source>No warnings in the visual tools</source>
-        <translation>Bez ostrzeżeń w narzędziach wizualnych</translation>
+        <source>Show warnings in the visual tools</source>
+        <translation>Pokazuj ostrzeżenia w narzędziach wizualnych</translation>
     </message>
     <message>
-        <source>Leaving full screen makes the line seen active</source>
-        <translation>Po wyjściu z pełnego ekranu oglądana linia staje się aktywna</translation>
+        <source>After full screen, activate the line at the video position</source>
+        <translation>Po wyjściu z pełnego ekranu uaktywnij linijkę z bieżącego miejsca wideo</translation>
     </message>
     <message>
-        <source>A tab picked makes active the line at the time of the last tab&apos;s line</source>
-        <translation>Wybrana zakładka uaktywnia linię z czasem linii poprzedniej zakładki</translation>
+        <source>When switching tabs, activate the line at the same time</source>
+        <translation>Po zmianie zakładki uaktywnij linijkę o tym samym czasie</translation>
     </message>
     <message>
         <source>Sort the lines by start time when opening</source>
-        <translation>Sortuj linie po czasie początku przy otwieraniu</translation>
+        <translation>Sortuj linijki według czasu początkowego przy otwieraniu</translation>
     </message>
     <message>
-        <source>The shift times values go along to the tab picked</source>
-        <translation>Wartości przesuwania czasów przechodzą do wybranej zakładki</translation>
+        <source>Keep the Shift times values when switching tabs</source>
+        <translation>Zachowuj wartości przesuwania czasów po zmianie zakładki</translation>
     </message>
     <message>
         <source>Shift+Enter adds \n</source>
@@ -4251,31 +4435,31 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Ignore whitespace in characters per second</source>
-        <translation>Ignoruj spacje w znakach na sekundę</translation>
+        <translation>Pomijaj spacje w liczbie znaków na sekundę</translation>
     </message>
     <message>
         <source>Ignore punctuation in characters per second</source>
-        <translation>Ignoruj interpunkcję w znakach na sekundę</translation>
+        <translation>Pomijaj interpunkcję w liczbie znaków na sekundę</translation>
     </message>
     <message>
         <source>Count spaces and punctuation in the lengths of wraps</source>
-        <translation>Licz spacje i interpunkcję w długości łamań</translation>
+        <translation>Wliczaj spacje i interpunkcję do długości łamań</translation>
     </message>
     <message>
         <source>A line added to the selection with Ctrl becomes active</source>
-        <translation>Linia dodana do zaznaczenia z Ctrl staje się aktywna</translation>
+        <translation>Linijka dodana do zaznaczenia z Ctrl staje się aktywna</translation>
     </message>
     <message>
         <source>Automatic karaoke splitting merges every &quot;n&quot; with the syllable before</source>
-        <translation>Automatyczny podział karaoke łączy każde &quot;n&quot; z poprzednią sylabą</translation>
+        <translation>Automatyczny podział karaoke łączy każde „n” z poprzednią sylabą</translation>
     </message>
     <message>
         <source>A click on a syllable next to the one picked moves their boundary</source>
         <translation>Kliknięcie sylaby obok wybranej przesuwa granicę między nimi</translation>
     </message>
     <message>
-        <source>Ask to resample the subtitles to a video of another resolution</source>
-        <translation>Pytaj o przeskalowanie napisów do wideo o innej rozdzielczości</translation>
+        <source>Resample the subtitles to a video of another resolution</source>
+        <translation>Przeskalowanie napisów do wideo o innej rozdzielczości</translation>
     </message>
     <message>
         <source>Warn on untagged video color matrix</source>
@@ -4391,19 +4575,19 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Maximum line length</source>
-        <translation>Maksymalna długość linii</translation>
+        <translation>Maksymalna długość linijki</translation>
     </message>
     <message>
-        <source>Characters per second shown fully red</source>
-        <translation>Znaki na sekundę w pełni na czerwono</translation>
+        <source>Characters per second shown in full red</source>
+        <translation>Znaki na sekundę oznaczane pełną czerwienią</translation>
     </message>
     <message>
         <source>Maximum lines</source>
-        <translation>Maksymalna liczba linii</translation>
+        <translation>Maksymalna liczba linijek</translation>
     </message>
     <message>
         <source>Default line duration</source>
-        <translation>Domyślny czas trwania linii</translation>
+        <translation>Domyślny czas trwania linijki</translation>
     </message>
     <message>
         <source> frames</source>
@@ -4431,7 +4615,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Index cache files kept (0: any number)</source>
-        <translation>Zachowywane pliki indeksów (0: dowolnie wiele)</translation>
+        <translation>Liczba zachowywanych plików indeksów (0: bez limitu)</translation>
     </message>
     <message>
         <source>Index cache size (MB)</source>
@@ -4439,27 +4623,27 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Offset of a start time from video (ms)</source>
-        <translation>Przesunięcie czasu początku z wideo (ms)</translation>
+        <translation>Przesunięcie czasu początkowego z wideo (ms)</translation>
     </message>
     <message>
         <source>Offset of an end time from video (ms)</source>
-        <translation>Przesunięcie czasu końca z wideo (ms)</translation>
+        <translation>Przesunięcie czasu końcowego z wideo (ms)</translation>
     </message>
     <message>
         <source>Undo levels</source>
-        <translation>Poziomy cofania</translation>
+        <translation>Liczba kroków cofania</translation>
     </message>
     <message>
         <source>Find and replace history entries</source>
-        <translation>Wpisy historii wyszukiwania i zamiany</translation>
+        <translation>Liczba wpisów w historii szukania i zamiany</translation>
     </message>
     <message>
         <source>Autosave files kept</source>
-        <translation>Zachowywane pliki autozapisu</translation>
+        <translation>Liczba zachowywanych plików autozapisu</translation>
     </message>
     <message>
         <source>Characters of a tab&apos;s title</source>
-        <translation>Znaki tytułu zakładki</translation>
+        <translation>Długość tytułu zakładki (w znakach)</translation>
     </message>
     <message>
         <source>Video zoom starts at (%)</source>
@@ -4474,8 +4658,8 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
         <translation>Odległość przyciągania</translation>
     </message>
     <message>
-        <source>Distance before a drag times the line</source>
-        <translation>Odległość, po której przeciąganie ustawia czasy linijki</translation>
+        <source>Drag distance before times change</source>
+        <translation>Odległość przeciągnięcia, od której zmieniają się czasy</translation>
     </message>
     <message>
         <source>Time played before and after the mark</source>
@@ -4503,7 +4687,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Edit box font (applies to new tabs)</source>
-        <translation>Czcionka pola edycji (w nowych zakładkach)</translation>
+        <translation>Czcionka pola edycji (dla nowych zakładek)</translation>
     </message>
     <message>
         <source>Karaoke syllables font</source>
@@ -4512,6 +4696,10 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     <message>
         <source>Dictionary folder (Hunspell .aff/.dic)</source>
         <translation>Folder słowników (Hunspell .aff/.dic)</translation>
+    </message>
+    <message>
+        <source>(no dictionaries in the folder)</source>
+        <translation>(brak słowników w folderze)</translation>
     </message>
     <message>
         <source>Spell check language</source>
@@ -4536,10 +4724,6 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     <message>
         <source>Style catalog of new files</source>
         <translation>Katalog stylów nowych plików</translation>
-    </message>
-    <message>
-        <source>Style catalog of imported WebVTT</source>
-        <translation>Katalog stylów dla importowanych WebVTT</translation>
     </message>
     <message>
         <source>0: Fatal</source>
@@ -4579,7 +4763,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>The system&apos;s program for .lua files</source>
-        <translation>Program systemu dla plików .lua</translation>
+        <translation>Program systemowy dla plików .lua</translation>
     </message>
     <message>
         <source>Script editor</source>
@@ -4587,7 +4771,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Use video&apos;s YCbCr Matrix when script has no matrix set</source>
-        <translation>Ustaw YCbCr Matrix wideo, gdy skrypt jej nie ma</translation>
+        <translation>Ustawianie macierzy YCbCr z wideo, gdy skrypt jej nie ma</translation>
     </message>
     <message>
         <source>Never</source>
@@ -4603,11 +4787,11 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Match video&apos;s YCbCr Matrix on open</source>
-        <translation>Dopasuj YCbCr Matrix do wideo przy otwarciu</translation>
+        <translation>Dopasowywanie macierzy YCbCr do wideo przy otwarciu</translation>
     </message>
     <message>
         <source>Set layout resolution from video on open</source>
-        <translation>Ustaw rozdzielczość układu z wideo przy otwarciu</translation>
+        <translation>Ustawianie rozdzielczości układu z wideo przy otwarciu</translation>
     </message>
     <message>
         <source>Always set from script resolution</source>
@@ -4615,7 +4799,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Prompt on layout resolution mismatch</source>
-        <translation>Pytaj o niezgodną rozdzielczość układu</translation>
+        <translation>Pytanie o niezgodną rozdzielczość układu</translation>
     </message>
     <message>
         <source>When aspect ratio changes</source>
@@ -4626,32 +4810,20 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
         <translation>Zawsze</translation>
     </message>
     <message>
-        <source>Style catalog of imported SRT</source>
-        <translation>Katalog stylów importowanych SRT</translation>
+        <source>Dragging with the left button in the audio times the line from scratch (off: it moves the start)</source>
+        <translation>Przeciąganie lewym przyciskiem w audio wyznacza linijkę od nowa (wyłączone: przesuwa początek)</translation>
     </message>
     <message>
-        <source>Style catalog of imported MicroDVD</source>
-        <translation>Katalog stylów importowanych MicroDVD</translation>
+        <source>Scroll the audio along with playback</source>
+        <translation>Przewijaj audio za odtwarzaniem</translation>
     </message>
     <message>
-        <source>Style catalog of imported MPL2</source>
-        <translation>Katalog stylów importowanych MPL2</translation>
-    </message>
-    <message>
-        <source>Style catalog of imported TMPlayer</source>
-        <translation>Katalog stylów importowanych TMPlayer</translation>
-    </message>
-    <message>
-        <source>Style catalog of imported TTXT</source>
-        <translation>Katalog stylów importowanych TTXT</translation>
-    </message>
-    <message>
-        <source>Style catalog of imported plain text</source>
-        <translation>Katalog stylów importowanego zwykłego tekstu</translation>
+        <source>Plain text</source>
+        <translation>Zwykły tekst</translation>
     </message>
     <message>
         <source>The subtitles start with the styles of this catalog of the style manager</source>
-        <translation>Napisy zaczynają ze stylami tego katalogu menedżera stylów</translation>
+        <translation>Napisy dostają na początek style z tego katalogu menedżera stylów</translation>
     </message>
     <message>
         <source>Spectrum quality</source>
@@ -4799,7 +4971,7 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>Load the autoload scripts</source>
-        <translation>Wczytywanie skryptów autoload</translation>
+        <translation>Wczytywanie skryptów autoładowania</translation>
     </message>
     <message>
         <source>At program start, in the background</source>
@@ -4860,6 +5032,86 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     <message>
         <source>the script&apos;s</source>
         <translation>ze skryptu</translation>
+    </message>
+    <message>
+        <source>Startup</source>
+        <translation>Uruchamianie</translation>
+    </message>
+    <message>
+        <source>Saving and copies</source>
+        <translation>Zapis i kopie</translation>
+    </message>
+    <message>
+        <source>Edit box</source>
+        <translation>Pole edycji</translation>
+    </message>
+    <message>
+        <source>Spelling</source>
+        <translation>Pisownia</translation>
+    </message>
+    <message>
+        <source>Window and lists</source>
+        <translation>Okno i listy</translation>
+    </message>
+    <message>
+        <source>Grid</source>
+        <translation>Siatka</translation>
+    </message>
+    <message>
+        <source>Limits</source>
+        <translation>Limity</translation>
+    </message>
+    <message>
+        <source>New files</source>
+        <translation>Nowe pliki</translation>
+    </message>
+    <message>
+        <source>Style catalogs of imported files</source>
+        <translation>Katalogi stylów dla importowanych plików</translation>
+    </message>
+    <message>
+        <source>Opening</source>
+        <translation>Otwieranie</translation>
+    </message>
+    <message>
+        <source>Matrix and resolution</source>
+        <translation>Macierz i rozdzielczość</translation>
+    </message>
+    <message>
+        <source>Mouse and visual tools</source>
+        <translation>Mysz i narzędzia wizualne</translation>
+    </message>
+    <message>
+        <source>Frames and times</source>
+        <translation>Klatki i czasy</translation>
+    </message>
+    <message>
+        <source>Index cache</source>
+        <translation>Pamięć indeksów</translation>
+    </message>
+    <message>
+        <source>AviSynth and VapourSynth</source>
+        <translation>AviSynth i VapourSynth</translation>
+    </message>
+    <message>
+        <source>Playback</source>
+        <translation>Odtwarzanie</translation>
+    </message>
+    <message>
+        <source>Display</source>
+        <translation>Wykres</translation>
+    </message>
+    <message>
+        <source>Spectrum</source>
+        <translation>Spektrum</translation>
+    </message>
+    <message>
+        <source>Timing</source>
+        <translation>Timing</translation>
+    </message>
+    <message>
+        <source>Karaoke</source>
+        <translation>Karaoke</translation>
     </message>
     <message>
         <source>Restore defaults?</source>
@@ -4958,11 +5210,11 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
     </message>
     <message>
         <source>All times higher and equal</source>
-        <translation>Czasy wyższe i równe</translation>
+        <translation>Czasy późniejsze lub równe</translation>
     </message>
     <message>
         <source>All times lower and equal</source>
-        <translation>Czasy niższe i równe</translation>
+        <translation>Czasy wcześniejsze lub równe</translation>
     </message>
     <message>
         <source>According to the selected styles</source>
@@ -5045,15 +5297,15 @@ Niezapisane napisy trafiły do folderu autozapisu. Zapisz pracę i uruchom FS Ed
         <translation>Koniec</translation>
     </message>
     <message>
-        <source>Move the marker
-to video time</source>
-        <translation>Przesuń znacznik
+        <source>Shift the marked line
+to the video time</source>
+        <translation>Przesuń oznaczoną linijkę
 do czasu wideo</translation>
     </message>
     <message>
-        <source>Move the marker
-to audio time</source>
-        <translation>Przesuń znacznik
+        <source>Shift the marked line
+to the audio time</source>
+        <translation>Przesuń oznaczoną linijkę
 do czasu audio</translation>
     </message>
     <message>
@@ -5106,7 +5358,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Run post processor</source>
-        <translation>Uruchom postprocessor</translation>
+        <translation>Uruchom postprocesor</translation>
     </message>
     <message>
         <source>Lead-in and lead-out</source>
@@ -5194,7 +5446,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Post processor</source>
-        <translation>Postprocessor</translation>
+        <translation>Postprocesor</translation>
     </message>
     <message>
         <source>Pick the styles first</source>
@@ -5288,12 +5540,20 @@ do czasu audio</translation>
         <translation>Zamknij</translation>
     </message>
     <message>
-        <source>No dictionary is loaded. Pick one in the settings.</source>
-        <translation>Nie wczytano słownika. Wybierz go w ustawieniach.</translation>
+        <source>Spell checking is turned off. Subtitles &gt; Underline misspelled words turns it on.</source>
+        <translation>Sprawdzanie pisowni jest wyłączone. Włączysz je w menu Napisy &gt; Podkreślaj błędnie napisane słowa.</translation>
+    </message>
+    <message>
+        <source>No dictionary could be loaded from %1. Put the .aff and .dic files there, or choose another folder in Settings &gt; General.</source>
+        <translation>Nie udało się wczytać słownika z folderu %1. Umieść w nim pliki .aff i .dic albo wskaż inny folder w Ustawienia &gt; Ogólne.</translation>
+    </message>
+    <message>
+        <source>Open settings</source>
+        <translation>Otwórz ustawienia</translation>
     </message>
     <message>
         <source>Spell check of this script is complete.</source>
-        <translation>Sprawdzanie pisowni tego skryptu zakończone.</translation>
+        <translation>Zakończono sprawdzanie pisowni napisów.</translation>
     </message>
 </context>
 <context>
@@ -5463,6 +5723,14 @@ do czasu audio</translation>
         <translation>Cień:</translation>
     </message>
     <message>
+        <source>Type:</source>
+        <translation>Rodzaj:</translation>
+    </message>
+    <message>
+        <source>Outline and shadow</source>
+        <translation>Obwódka i cień</translation>
+    </message>
+    <message>
         <source>Scale X:</source>
         <translation>Skala X:</translation>
     </message>
@@ -5558,14 +5826,6 @@ do czasu audio</translation>
         <translation>Kopiuj</translation>
     </message>
     <message>
-        <source>Clear</source>
-        <translation>Wyczyść</translation>
-    </message>
-    <message>
-        <source>Clean</source>
-        <translation>Oczyść</translation>
-    </message>
-    <message>
         <source>Import...</source>
         <translation>Importuj...</translation>
     </message>
@@ -5580,6 +5840,14 @@ do czasu audio</translation>
     <message>
         <source>Import styles from another subtitle file</source>
         <translation>Importuj style z innego pliku napisów</translation>
+    </message>
+    <message>
+        <source>Delete unused</source>
+        <translation>Usuń nieużywane</translation>
+    </message>
+    <message>
+        <source>Delete all</source>
+        <translation>Usuń wszystkie</translation>
     </message>
     <message>
         <source>Move to top</source>
@@ -5607,7 +5875,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>The style editor stands beside the lists and stays open while you pick other styles</source>
-        <translation>Edytor stylu stoi obok list i zostaje otwarty, gdy wybierasz kolejne style</translation>
+        <translation>Edytor stylów jest obok list i pozostaje otwarty, gdy wybierasz kolejne style</translation>
     </message>
     <message>
         <source> - copy</source>
@@ -5665,7 +5933,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Do you want to change all instances of this style in the script to this new name?</source>
-        <translation>Zmienić nazwę tego stylu we wszystkich liniach napisów?</translation>
+        <translation>Zmienić nazwę tego stylu we wszystkich linijkach napisów?</translation>
     </message>
     <message>
         <source>Edit styles</source>
@@ -5700,7 +5968,7 @@ do czasu audio</translation>
     <name>StylingAssistant</name>
     <message>
         <source>Styling assistant</source>
-        <translation>Pomocnik stylizowania</translation>
+        <translation>Asystent stylów</translation>
     </message>
     <message>
         <source>Seek video to line start time</source>
@@ -5708,7 +5976,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Play audio</source>
-        <translation>Odtwarzaj audio</translation>
+        <translation>Odtwórz audio</translation>
     </message>
     <message>
         <source>Accept changes</source>
@@ -5728,7 +5996,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Play video</source>
-        <translation>Odtwarzaj wideo</translation>
+        <translation>Odtwórz wideo</translation>
     </message>
     <message>
         <source>Keys</source>
@@ -5775,7 +6043,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Thesaurus language</source>
-        <translation>Język tezaurusa</translation>
+        <translation>Język słownika synonimów</translation>
     </message>
     <message>
         <source>Disable</source>
@@ -6066,11 +6334,11 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Text before it names the line&apos;s actor; empty reads no actors</source>
-        <translation>Tekst przed nim to aktor linii; pusty nie odczytuje aktorów</translation>
+        <translation>Tekst przed nim to aktor linijki; gdy pole jest puste, aktorzy nie są odczytywani</translation>
     </message>
     <message>
         <source>Lines starting with it become comments; empty makes none</source>
-        <translation>Linie zaczynające się od niego stają się komentarzami; pusty nie tworzy żadnych</translation>
+        <translation>Linie zaczynające się od niego stają się komentarzami; gdy pole jest puste, komentarzy nie ma</translation>
     </message>
     <message>
         <source>Actor separator:</source>
@@ -6086,7 +6354,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Load dummy video: %1</source>
-        <translation>Wczytaj sztuczne wideo: %1</translation>
+        <translation>Wczytaj zastępcze wideo: %1</translation>
     </message>
     <message>
         <source>Load video file: %1</source>
@@ -6098,7 +6366,7 @@ do czasu audio</translation>
     </message>
     <message>
         <source>Load timecodes file: %1</source>
-        <translation>Wczytaj plik timecodów: %1</translation>
+        <translation>Wczytaj plik kodów czasowych: %1</translation>
     </message>
     <message>
         <source>Load keyframes file: %1</source>
@@ -6185,6 +6453,46 @@ Wczytać je teraz?</translation>
         <translation>Nie wczytuj</translation>
     </message>
     <message>
+        <source>The session file names files on another computer: %1. Looking for them connects to it, and Windows may sign in there with your account. Only load them if you know that computer.
+
+List of files:
+
+%2
+
+Do you want to load them now?</source>
+        <translation>Plik sesji wskazuje pliki na innym komputerze: %1. Samo ich wyszukanie wymaga połączenia z tym komputerem, a Windows może się tam zalogować na Twoje konto. Wczytaj je tylko wtedy, gdy znasz ten komputer.
+
+Lista plików:
+
+%2
+
+Wczytać je teraz?</translation>
+    </message>
+    <message>
+        <source>The subtitle file names files on another computer: %1. Looking for them connects to it, and Windows may sign in there with your account. Only load them if you know that computer. They are not required to view or edit the subtitle file.
+
+List of files:
+
+%2
+
+Do you want to load them now?</source>
+        <translation>Plik z napisami wskazuje pliki na innym komputerze: %1. Samo ich wyszukanie wymaga połączenia z tym komputerem, a Windows może się tam zalogować na Twoje konto. Wczytaj je tylko wtedy, gdy znasz ten komputer. Do przeglądania i edycji napisów nie są potrzebne.
+
+Lista plików:
+
+%2
+
+Wczytać je teraz?</translation>
+    </message>
+    <message>
+        <source>Load files from the network?</source>
+        <translation>Wczytać pliki z sieci?</translation>
+    </message>
+    <message>
+        <source>Connect &amp;&amp; load</source>
+        <translation>Połącz i wczytaj</translation>
+    </message>
+    <message>
         <source>Untagged video</source>
         <translation>Wideo bez macierzy kolorów</translation>
     </message>
@@ -6214,45 +6522,45 @@ If you plan to use a different video file, you may want to
 leave the YCbCr Matrix unset until you load the correct video file.
 
 This prompt can be configured in the settings.</source>
-        <translation>Bieżący plik napisów nie ma ustawionej YCbCr Matrix.
+        <translation>Bieżący plik napisów nie ma ustawionej macierzy YCbCr.
 
 Jeśli ten plik napisów ma być używany z nowo wczytanym wideo,
-ustaw YCbCr Matrix pliku na przestrzeń kolorów wideo („%1”).
+ustaw macierz YCbCr pliku na przestrzeń kolorów wideo („%1”).
 
 Jeśli plik ma być używany z innym wideo, możesz
-zostawić YCbCr Matrix nieustawioną do czasu wczytania właściwego wideo.
+zostawić macierz YCbCr nieustawioną do czasu wczytania właściwego wideo.
 
 To pytanie można skonfigurować w ustawieniach.</translation>
     </message>
     <message>
         <source>Leave YCbCr Matrix unset</source>
-        <translation>Zostaw YCbCr Matrix nieustawioną</translation>
+        <translation>Zostaw macierz YCbCr nieustawioną</translation>
     </message>
     <message>
         <source>This video&apos;s recommended YCbCr Matrix (&quot;%1&quot;) differs from the subtitle file&apos;s YCbCr Matrix (&quot;%2&quot;).
 
 If this new video&apos;s colors look identical to the video the subtitle file was originally authored for,
 then the subtitle file&apos;s YCbCr Matrix should be set to the video&apos;s YCbCr Matrix.</source>
-        <translation>Zalecana YCbCr Matrix tego wideo („%1”) różni się od YCbCr Matrix pliku napisów („%2”).
+        <translation>Zalecana macierz YCbCr tego wideo („%1”) różni się od macierzy YCbCr pliku napisów („%2”).
 
 Jeśli kolory nowego wideo wyglądają tak samo jak w wideo, do którego plik napisów był pierwotnie robiony,
-YCbCr Matrix pliku napisów należy ustawić na YCbCr Matrix wideo.</translation>
+macierz YCbCr pliku napisów należy ustawić na macierz YCbCr wideo.</translation>
     </message>
     <message>
         <source>Leave script&apos;s YCbCr Matrix as it is (&quot;%1&quot;)</source>
-        <translation>Zostaw YCbCr Matrix skryptu bez zmian („%1”)</translation>
+        <translation>Zostaw macierz YCbCr skryptu bez zmian („%1”)</translation>
     </message>
     <message>
         <source>Set script&apos;s YCbCr Matrix?</source>
-        <translation>Ustawić YCbCr Matrix skryptu?</translation>
+        <translation>Ustawić macierz YCbCr skryptu?</translation>
     </message>
     <message>
         <source>YCbCr Matrix mismatch</source>
-        <translation>Niezgodna YCbCr Matrix</translation>
+        <translation>Niezgodna macierz YCbCr</translation>
     </message>
     <message>
         <source>Set script&apos;s YCbCr Matrix to the video&apos;s (&quot;%1&quot;)</source>
-        <translation>Ustaw YCbCr Matrix skryptu na macierz wideo („%1”)</translation>
+        <translation>Ustaw macierz YCbCr skryptu na macierz wideo („%1”)</translation>
     </message>
     <message>
         <source>Set script&apos;s layout resolution?</source>
@@ -6384,6 +6692,10 @@ Dopasować rozdzielczość napisów do wideo?</translation>
         <translation>Nie pytaj więcej (można to włączyć w ustawieniach)</translation>
     </message>
     <message>
+        <source>Later videos: the subtitles stay as they are, or are resampled, as picked here. Before resampling to another aspect ratio you are always asked.</source>
+        <translation>Przy kolejnych filmach napisy pozostaną bez zmian albo zostaną przeskalowane, zależnie od wyboru w tym oknie. Przed przeskalowaniem do innych proporcji obrazu zawsze pojawi się pytanie.</translation>
+    </message>
+    <message>
         <source>Not a dummy video: %1</source>
         <translation>To nie jest zastępcze wideo: %1</translation>
     </message>
@@ -6502,7 +6814,7 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     <name>UndoStep</name>
     <message>
         <source>Add lines to tree</source>
-        <translation>Dodanie linii do drzewka</translation>
+        <translation>Dodanie linijek do drzewka</translation>
     </message>
     <message>
         <source>Add styles</source>
@@ -6546,7 +6858,7 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Delete lines</source>
-        <translation>Usunięcie linii</translation>
+        <translation>Usunięcie linijek</translation>
     </message>
     <message>
         <source>Delete styles</source>
@@ -6562,11 +6874,11 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Duplicate lines</source>
-        <translation>Powielenie linii</translation>
+        <translation>Powielenie linijek</translation>
     </message>
     <message>
         <source>Edit line</source>
-        <translation>Edycja linii</translation>
+        <translation>Edycja linijki</translation>
     </message>
     <message>
         <source>Edit style</source>
@@ -6578,11 +6890,11 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Insert line</source>
-        <translation>Wstawienie linii</translation>
+        <translation>Wstawienie linijek</translation>
     </message>
     <message>
         <source>Join lines</source>
-        <translation>Złączenie linii</translation>
+        <translation>Złączenie linijek</translation>
     </message>
     <message>
         <source>Kanji timing</source>
@@ -6610,7 +6922,7 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Move lines</source>
-        <translation>Przeniesienie linii</translation>
+        <translation>Przeniesienie linijek</translation>
     </message>
     <message>
         <source>Move styles</source>
@@ -6630,11 +6942,11 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Paste lines</source>
-        <translation>Wklejenie linii</translation>
+        <translation>Wklejenie linijek</translation>
     </message>
     <message>
         <source>Paste lines over</source>
-        <translation>Wklejenie na linie</translation>
+        <translation>Wklejenie na linijki</translation>
     </message>
     <message>
         <source>Paste translation</source>
@@ -6642,11 +6954,11 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Post-process timing</source>
-        <translation>Postprocessor czasów</translation>
+        <translation>Postprocesor czasów</translation>
     </message>
     <message>
         <source>Recombine lines</source>
-        <translation>Ponowne połączenie linii</translation>
+        <translation>Ponowne połączenie linijek</translation>
     </message>
     <message>
         <source>Remove tree</source>
@@ -6678,7 +6990,7 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Sort lines</source>
-        <translation>Sortowanie linii</translation>
+        <translation>Sortowanie linijek</translation>
     </message>
     <message>
         <source>Spell check</source>
@@ -6690,15 +7002,15 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Split line</source>
-        <translation>Podział linii</translation>
+        <translation>Podział linijki</translation>
     </message>
     <message>
         <source>Split lines</source>
-        <translation>Podział linii</translation>
+        <translation>Podział linijek</translation>
     </message>
     <message>
         <source>Swap lines</source>
-        <translation>Zamiana linii miejscami</translation>
+        <translation>Zamiana linijek miejscami</translation>
     </message>
     <message>
         <source>Translation assistant</source>
@@ -6730,6 +7042,26 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     <message>
         <source>Play / Pause</source>
         <translation>Odtwarzaj / Pauza</translation>
+    </message>
+    <message>
+        <source>Change aspect ratio...</source>
+        <translation>Zmień proporcje wideo...</translation>
+    </message>
+    <message>
+        <source>Aspect ratio: the video&apos;s own</source>
+        <translation>Proporcje: własne wideo</translation>
+    </message>
+    <message>
+        <source>Aspect ratio: full screen (4:3)</source>
+        <translation>Proporcje: pełny ekran (4:3)</translation>
+    </message>
+    <message>
+        <source>Aspect ratio: widescreen (16:9)</source>
+        <translation>Proporcje: panoramiczne (16:9)</translation>
+    </message>
+    <message>
+        <source>Aspect ratio: cinematic (2.35)</source>
+        <translation>Proporcje: kinowe (2.35)</translation>
     </message>
     <message>
         <source>Play the current line</source>
@@ -6796,10 +7128,6 @@ Dopasować rozdzielczość napisów do wideo?</translation>
         <translation>Pokaż / ukryj pasek postępu</translation>
     </message>
     <message>
-        <source>Change aspect ratio</source>
-        <translation>Zmień proporcje wideo</translation>
-    </message>
-    <message>
         <source>Remove video</source>
         <translation>Usuń plik wideo</translation>
     </message>
@@ -6836,24 +7164,48 @@ Dopasować rozdzielczość napisów do wideo?</translation>
         <translation>Dwukrotnym kliknięciu linijki (zawsze włączone)</translation>
     </message>
     <message>
+        <source>Double-click</source>
+        <translation>Dwuklik</translation>
+    </message>
+    <message>
         <source>Every line change</source>
         <translation>Każdej zmianie linijki</translation>
+    </message>
+    <message>
+        <source>Every change</source>
+        <translation>Każda zmiana</translation>
     </message>
     <message>
         <source>Clicking a line or editing when paused</source>
         <translation>Kliknięciu linijki lub edycji na pauzie</translation>
     </message>
     <message>
+        <source>Click / edit (paused)</source>
+        <translation>Klik / edycja (pauza)</translation>
+    </message>
+    <message>
         <source>Clicking a line or editing</source>
         <translation>Kliknięciu linijki lub edycji</translation>
+    </message>
+    <message>
+        <source>Click / edit</source>
+        <translation>Klik / edycja</translation>
     </message>
     <message>
         <source>Editing line when paused</source>
         <translation>Edycji linijki na pauzie</translation>
     </message>
     <message>
+        <source>Edit (paused)</source>
+        <translation>Edycja (pauza)</translation>
+    </message>
+    <message>
         <source>Editing</source>
         <translation>Edycji</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>Edycja</translation>
     </message>
     <message>
         <source>On moving to another line play:</source>
@@ -6864,6 +7216,10 @@ Dopasować rozdzielczość napisów do wideo?</translation>
         <translation>Nic</translation>
     </message>
     <message>
+        <source>Do not play</source>
+        <translation>Nie odtwarzaj</translation>
+    </message>
+    <message>
         <source>Audio to line end</source>
         <translation>Audio do końca linijki</translation>
     </message>
@@ -6872,8 +7228,16 @@ Dopasować rozdzielczość napisów do wideo?</translation>
         <translation>Wideo i audio do końca linijki</translation>
     </message>
     <message>
+        <source>Video to line end</source>
+        <translation>Wideo do końca linijki</translation>
+    </message>
+    <message>
         <source>Video and audio to next line start</source>
         <translation>Wideo i audio do startu następnej linijki</translation>
+    </message>
+    <message>
+        <source>Video to next line</source>
+        <translation>Wideo do następnej linijki</translation>
     </message>
     <message>
         <source>Indexing %1…</source>
@@ -7107,7 +7471,7 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Save the line&apos;s drawing as a shape</source>
-        <translation>Zapisz rysunek linii jako kształt</translation>
+        <translation>Zapisz rysunek linijki jako kształt</translation>
     </message>
     <message>
         <source>Save shape</source>
@@ -7198,8 +7562,12 @@ Dopasować rozdzielczość napisów do wideo?</translation>
         <translation>Krok od aktywnej linijki</translation>
     </message>
     <message>
-        <source>All tags: sliders over the video; Shift+wheel picks the tag, right-drag moves the sliders</source>
-        <translation>Wszystkie tagi: suwaki nad wideo; Shift+kółko wybiera tag, przeciąganie prawym przyciskiem przesuwa suwaki</translation>
+        <source>All tags</source>
+        <translation>Wszystkie tagi</translation>
+    </message>
+    <message>
+        <source>Sliders over the video; Shift+wheel picks the tag, right-drag moves the sliders</source>
+        <translation>Suwaki nad wideo; Shift+kółko wybiera tag, przeciąganie prawym przyciskiem przesuwa suwaki</translation>
     </message>
     <message>
         <source>Value; Enter applies it to the selected lines</source>
@@ -7327,11 +7695,11 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Preserve proportions: the places of the selected lines and their clips are scaled around the active line too, so text and vector drawings keep their positions against each other</source>
-        <translation>Utrzymanie proporcji: pozycje zaznaczonych linijek i ich clipy też są skalowane wokół aktywnej linijki, by tekst i rysunki wektorowe nie poprzestawiały się względem siebie</translation>
+        <translation>Utrzymanie proporcji: pozycje zaznaczonych linijek i ich wycinki też są skalowane wokół aktywnej linijki, by tekst i rysunki wektorowe nie poprzestawiały się względem siebie</translation>
     </message>
     <message>
         <source>Scale by a rectangle: drag a rectangle on the video and the text, measured as libass draws it, is scaled to fill it on the chosen axes, its borders kept as they are</source>
-        <translation>Skala wg prostokąta: przeciągnij prostokąt na wideo, a tekst, zmierzony tak, jak rysuje go libass, zostanie przeskalowany, by go wypełnić na wybranych osiach, z obramowaniem bez zmian</translation>
+        <translation>Skala wg prostokąta: przeciągnij prostokąt na wideo, a tekst, zmierzony tak, jak rysuje go libass, zostanie przeskalowany, by go wypełnić na wybranych osiach, z obwódką bez zmian</translation>
     </message>
     <message>
         <source>Your own rectangle for the text at its present scale, dragged with the right mouse button, where the measured one does not fit what the text should fill</source>
@@ -7347,7 +7715,7 @@ Dopasować rozdzielczość napisów do wideo?</translation>
     </message>
     <message>
         <source>Preserve proportions: the places of the selected lines and their clips turn around the active line&apos;s origin too, so text and vector drawings keep their positions against each other</source>
-        <translation>Utrzymanie proporcji: pozycje zaznaczonych linijek i ich clipy też obracają się wokół punktu obrotu aktywnej linijki, by tekst i rysunki wektorowe nie poprzestawiały się względem siebie</translation>
+        <translation>Utrzymanie proporcji: pozycje zaznaczonych linijek i ich wycinki też obracają się wokół punktu obrotu aktywnej linijki, by tekst i rysunki wektorowe nie poprzestawiały się względem siebie</translation>
     </message>
     <message>
         <source>Change all X/Y rotation tags: every \frx and \fry of the selected lines, also inside \t, turns by the same angle</source>
@@ -7610,7 +7978,7 @@ albo nie trwa wcale</translation>
     </message>
     <message>
         <source>Line breaks</source>
-        <translation>Łamania linii</translation>
+        <translation>Łamania linijek</translation>
     </message>
     <message>
         <source>Karaoke templater code</source>

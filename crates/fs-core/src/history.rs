@@ -63,8 +63,13 @@ pub fn diff_events(old: &Document, new: &Document) -> EventDiff {
     }
 }
 
-/// Undo steps kept whatever memory they take (Aegisub's default undo levels).
+/// Undo steps kept over the memory budget (Aegisub's default undo levels), as long as they take
+/// no more than [`FAR_OVER`] budgets: every step over a whole typeset script can be a hundred
+/// megabytes.
 const MIN_STEPS: usize = 20;
+const FAR_OVER: usize = 2;
+/// Undo steps kept whatever memory they take.
+const FEWEST_STEPS: usize = 3;
 
 fn entry_bytes(e: &EventEntry, shares_orig: bool) -> usize {
     let ev = &e.event;
@@ -252,6 +257,7 @@ impl Editor {
         let mut bytes = self.undo_bytes;
         while self.undo.len() - n > self.limit
             || (self.undo.len() - n > MIN_STEPS && bytes > self.budget)
+            || (self.undo.len() - n > FEWEST_STEPS && bytes > self.budget.saturating_mul(FAR_OVER))
         {
             bytes -= self.undo[n].bytes;
             n += 1;
@@ -439,10 +445,16 @@ mod tests {
         e.edit("one", |d| d.event_mut(5).unwrap().text.push('!'));
         let last = e.undo.last().unwrap().bytes;
         assert!(last < 2_000 * 8 + 2_000, "{last}");
-        // Aegisub's 20 steps stay, however large
-        e.budget = 0;
+        // Aegisub's 20 steps stay over the budget, a few however large
+        e.budget = one * MIN_STEPS * 3 / 4;
         e.edit("shift", shift_all);
         assert_eq!(e.undo.len(), MIN_STEPS);
+        e.budget = one * 3;
+        e.edit("shift", shift_all);
+        assert!((4..=6).contains(&e.undo.len()), "{}", e.undo.len());
+        e.budget = 0;
+        e.edit("shift", shift_all);
+        assert_eq!(e.undo.len(), FEWEST_STEPS);
         // undo and redo carry their share
         let before = e.undo_memory();
         e.undo();

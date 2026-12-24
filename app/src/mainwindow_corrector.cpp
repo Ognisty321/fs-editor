@@ -15,9 +15,10 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
-#include <QSet>
+
 #include <QSettings>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -28,6 +29,26 @@
 #include <optional>
 #include <utility>
 #include <vector>
+
+namespace {
+// A list that says what fills it while it is empty.
+class HintTree final : public QTreeWidget {
+public:
+    HintTree(const QString &hint, QWidget *parent) : QTreeWidget(parent), m_hint(hint) {}
+
+protected:
+    void paintEvent(QPaintEvent *e) override {
+        QTreeWidget::paintEvent(e);
+        if (topLevelItemCount()) return;
+        QPainter p(viewport());
+        p.setPen(palette().color(QPalette::PlaceholderText));
+        p.drawText(viewport()->rect().adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap, m_hint);
+    }
+
+private:
+    QString m_hint;
+};
+} // namespace
 
 // Kainote's multireplacer (its minor error corrector): the regex rules ticked replaced in the lines
 // chosen of this tab or every tab, one undo step per tab, or their matches listed first to tick the
@@ -68,11 +89,15 @@ void MainWindow::correctErrors() {
     d->resize(1000, 640);
     auto *v = new QVBoxLayout(d);
     auto *list = new QTreeWidget(d);
-    list->setHeaderLabels({tr("Description"), tr("Find (regular expression)"), tr("Replace with"), tr("Match case"),
-                           tr("Only text"), tr("Only tags"), tr("Case")});
+    list->setHeaderLabels({tr("Description"), tr("Find (regular expression)"), tr("Replace with"), QStringLiteral("Aa"),
+                           tr("Text"), tr("Tags"), tr("Case")});
+    list->headerItem()->setToolTip(3, tr("Match case"));
+    list->headerItem()->setToolTip(4, tr("Only text"));
+    list->headerItem()->setToolTip(5, tr("Only tags"));
     list->setRootIsDecorated(false);
     list->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    list->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    list->header()->setStretchLastSection(false);
+    list->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     v->addWidget(list, 2);
     // Kainote's case options; the replacement's case as FindSpec::case_rule, from 1
     const QStringList cases = {tr("Like the match"), tr("As written"), tr("Lower case"), tr("Upper case")};
@@ -107,7 +132,8 @@ void MainWindow::correctErrors() {
             if (list->findItems(r.find, Qt::MatchExactly, 1).isEmpty())
                 addRule(r.description, r.find, r.replace, false, false, true, false, 1);
     };
-    for (int c = 1; c < 7; ++c) list->resizeColumnToContents(c);
+    for (int c = 0; c < 7; ++c) list->resizeColumnToContents(c);
+    list->setColumnWidth(0, std::clamp(list->columnWidth(0), 280, 380)); // the rules' names are what is read
     // text columns edit on a double click, the case cycles; only text and only tags exclude each other
     connect(list, &QTreeWidget::itemDoubleClicked, d, [list, cases](QTreeWidgetItem *it, int col) {
         if (col < 3) list->editItem(it, col);
@@ -225,10 +251,9 @@ void MainWindow::correctErrors() {
             break;
         }
         default: {
-            QSet<QString> names;
-            for (const QString &n : styles->text().split(',', Qt::SkipEmptyParts)) names.insert(n.trimmed());
-            for (size_t r = 0; r < count; ++r)
-                if (names.contains(fs::q(t->s().row(r).style))) rows.push_back(r);
+            rust::Vec<rust::String> names;
+            for (const QString &n : styles->text().split(',', Qt::SkipEmptyParts)) names.push_back(fs::rs(n.trimmed()));
+            rows = fs::vec(t->s().rows_with_styles({names.data(), names.size()}));
         }
         }
         if (scope->currentIndex() != 0 && vis.size() < count) {
@@ -260,7 +285,7 @@ void MainWindow::correctErrors() {
     };
 
     auto *runs = row();
-    auto *results = new QTreeWidget(d);
+    auto *results = new HintTree(tr("Tick the rules and click Find errors."), d);
     results->setHeaderLabels({tr("Line"), tr("Text"), tr("Rule")});
     results->setUniformRowHeights(true);
     results->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
@@ -341,9 +366,9 @@ void MainWindow::correctErrors() {
         found->clear();
         status(tr("Replacements: %1").arg(count));
     };
-    button(runs, tr("Find errors"), [=, this] { if (current()) findIn({current()}); });
+    button(runs, tr("Find errors"), [=, this] { if (current()) findIn({current()}); })->setDefault(true);
     button(runs, tr("Find errors in all tabs"), [=, this] { findIn(tabs()); });
-    button(runs, tr("Replace"), [=, this] { if (current()) replaceIn({current()}); })->setDefault(true);
+    button(runs, tr("Replace"), [=, this] { if (current()) replaceIn({current()}); });
     button(runs, tr("Replace in all tabs"), [=, this] { replaceIn(tabs()); });
     runs->addStretch();
     button(runs, tr("Close"), [d] { d->close(); });

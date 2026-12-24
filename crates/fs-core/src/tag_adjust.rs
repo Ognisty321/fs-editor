@@ -94,8 +94,16 @@ fn style_value(style: Option<&Style>, tag: &str, n: usize) -> Option<Vec<f64>> {
     })
 }
 
+/// `\fs+n` or `\fs-n`, which changes the size in force: `n` is no size.
+fn is_relative_size(t: &Tag) -> bool {
+    t.name == "fs" && t.arg(0).is_some_and(|a| a.starts_with(['+', '-']))
+}
+
 /// The tag's `n` values, when it has them (`\t` only with its times).
 fn value_of(t: &Tag, tag: &str, n: usize) -> Option<Vec<f64>> {
+    if is_relative_size(t) {
+        return None;
+    }
     match kind(tag) {
         Kind::Alpha => Some(vec![f64::from(Color::parse_alpha(t.args.first()?)?)]),
         Kind::Color => {
@@ -118,8 +126,14 @@ fn value_of(t: &Tag, tag: &str, n: usize) -> Option<Vec<f64>> {
     }
 }
 
-fn round(v: f64) -> String {
-    let r = (v * 100.0).round() / 100.0;
+/// The decimals kept: a shear's fourth still shows on a wide sign.
+fn round(tag: &str, v: f64) -> String {
+    let unit = if matches!(tag, "fax" | "fay") {
+        10000.0
+    } else {
+        1000.0
+    };
+    let r = (v * unit).round() / unit;
     fmt_f64(if r == 0.0 { 0.0 } else { r })
 }
 
@@ -144,7 +158,7 @@ fn tag_with(tag: &str, v: &[f64], like: Option<&Tag>) -> Tag {
             );
             let mut args: Vec<String> = like.map(|t| t.args.clone()).unwrap_or_default();
             for (i, &x) in v.iter().enumerate() {
-                let s = round(if non_negative { x.max(0.0) } else { x });
+                let s = round(tag, if non_negative { x.max(0.0) } else { x });
                 match args.get_mut(i) {
                     Some(a) => *a = s,
                     None => args.push(s),
@@ -228,6 +242,10 @@ pub fn adjust_tag(
     let base = (start.clone())
         .or_else(|| style_value(style, tag, n))
         .unwrap_or_else(|| vec![0.0; n]);
+    // a tag at the start would take the place of a relative size there
+    let relative = matches!(line.blocks.first(), Some(Block::Override { tags, .. })
+        if tag == "fs" && tags.iter().any(is_relative_size));
+    let from_style = start.is_none() && made_from_nothing(tag) && !relative;
     let ramp = |i: usize, n: usize, increasing: bool| {
         let f = if n < 2 {
             1.0
@@ -240,7 +258,7 @@ pub fn adjust_tag(
         TagAdjust::Scale => {
             let scaled = |v: &[f64]| (0..n).map(|i| v[i] * d(i)).collect::<Vec<_>>();
             each_value(&mut line, tag, n, &scaled);
-            if start.is_none() && made_from_nothing(tag) {
+            if from_style {
                 line.set_line_tag(tag_with(tag, &scaled(&base), None));
             }
             return line.to_text();
@@ -282,7 +300,7 @@ pub fn adjust_tag(
     };
     let moved = |v: &[f64]| (0..n).map(|i| v[i] + d(i) * k).collect::<Vec<_>>();
     each_value(&mut line, tag, n, &moved);
-    if start.is_none() && made_from_nothing(tag) {
+    if from_style {
         line.set_line_tag(tag_with(tag, &moved(&base), None));
     }
     line.to_text()
@@ -341,7 +359,7 @@ fn insert(text: &str, line: Line, tag: &str, v: &[f64], at: Option<(usize, usize
             let mut t = Tag::new("t", Vec::new());
             t.set_args(
                 v.iter()
-                    .map(|&x| round(x))
+                    .map(|&x| round(tag, x))
                     .chain([inner.to_string()])
                     .collect(),
             );
@@ -454,6 +472,21 @@ mod tests {
             adjust_tag("a", None, "fsp", TagAdjust::Multiply, &[2.0], 3, 5),
             r"{\fsp6}a"
         );
+    }
+
+    #[test]
+    fn fine_values_and_relative_sizes_stay() {
+        let add = |text: &str, tag: &str, d: &[f64]| {
+            adjust_tag(text, Some(&Style::default()), tag, TagAdjust::Add, d, 0, 1)
+        };
+        assert_eq!(add(r"{\fax0.125}a", "fax", &[0.01]), r"{\fax0.135}a");
+        assert_eq!(add(r"{\fay-0.0041}a", "fay", &[0.0]), r"{\fay-0.0041}a");
+        assert_eq!(
+            add(r"{\pos(100.456,20.123)}a", "pos", &[0.0, 1.0]),
+            r"{\pos(100.456,21.123)}a"
+        );
+        // \fs+5 is no size of 5: it stays, and what follows with a size of its own changes
+        assert_eq!(add(r"{\fs+5}a{\fs20}b", "fs", &[2.0]), r"{\fs+5}a{\fs22}b");
     }
 
     #[test]

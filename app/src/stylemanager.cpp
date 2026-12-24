@@ -47,8 +47,21 @@ template <class List> QStringList namesOf(const List &styles) {
 // Aegisub's unique_name: "X - copy", then "X - copy (2)"...
 QString uniqueName(const QString &first, const QStringList &taken) {
     QString n = first;
-    for (int i = 2; taken.contains(n); ++i) n = QString("%1 (%2)").arg(first).arg(i);
+    for (int i = 2; taken.contains(n, Qt::CaseInsensitive); ++i) n = QString("%1 (%2)").arg(first).arg(i);
     return n;
+}
+// The name among `names` that is this one, whatever the case (Aegisub); the name itself when it is new
+QString knownAs(const QString &name, const QStringList &names) {
+    if (names.contains(name)) return name;
+    const auto k = names.indexOf(name, 0, Qt::CaseInsensitive);
+    return k < 0 ? name : names[k];
+}
+// The styles added to a file. One that takes the place of a style there keeps the name as the file
+// writes it: its lines name the style so.
+void addStyles(fsb::Session &session, std::vector<fsb::StyleData> styles) {
+    const QStringList names = namesOf(session.styles());
+    for (auto &s : styles) s.name = fs::rs(knownAs(fs::q(s.name), names));
+    session.add_styles({styles.data(), styles.size()});
 }
 // Aegisub's do_move; false when the block is already there
 template <class V> bool moveBlock(V &v, int type, int &first, int &last) {
@@ -97,10 +110,10 @@ StyleManager::StyleManager(MainWindow *main) : QDialog(main), m_main(main) {
     g->addWidget(m_storage, 2, 0);
     auto *sb = new QVBoxLayout;
     auto *sNew = new QPushButton(tr("New"), this), *sCopy = new QPushButton(tr("Copy"), this),
-         *sEdit = new QPushButton(tr("Edit"), this), *sDel = new QPushButton(tr("Delete"), this),
-         *sSort = new QPushButton(tr("Sort"), this), *sImport = new QPushButton(tr("Import..."), this);
+         *sEdit = new QPushButton(tr("Edit"), this), *sImport = new QPushButton(tr("Import..."), this),
+         *sSort = new QPushButton(tr("Sort"), this), *sDel = new QPushButton(tr("Delete"), this);
     sImport->setToolTip(tr("Import styles from a subtitle file into the catalog"));
-    for (auto *b : {sNew, sCopy, sEdit, sDel, sSort, sImport}) sb->addWidget(b);
+    for (auto *b : {sNew, sCopy, sEdit, sImport, sSort, sDel}) sb->addWidget(b);
     sb->addStretch();
     g->addLayout(sb, 2, 1);
     auto *mid = new QHBoxLayout;
@@ -115,12 +128,12 @@ StyleManager::StyleManager(MainWindow *main) : QDialog(main), m_main(main) {
     g->addWidget(m_file, 5, 0);
     auto *fb = new QVBoxLayout;
     auto *fNew = new QPushButton(tr("New"), this), *fCopy = new QPushButton(tr("Copy"), this),
-         *fEdit = new QPushButton(tr("Edit"), this), *fDel = new QPushButton(tr("Delete"), this),
-         *fClear = new QPushButton(tr("Clear"), this), *fClean = new QPushButton(tr("Clean"), this),
-         *fSort = new QPushButton(tr("Sort"), this), *fImport = new QPushButton(tr("Import..."), this);
-    fClean->setToolTip(tr("Delete unused styles"));
+         *fEdit = new QPushButton(tr("Edit"), this), *fImport = new QPushButton(tr("Import..."), this),
+         *fSort = new QPushButton(tr("Sort"), this), *fDel = new QPushButton(tr("Delete"), this),
+         *fClean = new QPushButton(tr("Delete unused"), this), *fClear = new QPushButton(tr("Delete all"), this);
+
     fImport->setToolTip(tr("Import styles from another subtitle file"));
-    for (auto *b : {fNew, fCopy, fEdit, fDel, fClear, fClean, fSort, fImport}) fb->addWidget(b);
+    for (auto *b : {fNew, fCopy, fEdit, fImport, fSort, fDel, fClean, fClear}) fb->addWidget(b);
     fb->addStretch();
     g->addLayout(fb, 5, 1);
     // Edit with several selected: the others take what changes in the current one (Kainote)
@@ -234,7 +247,7 @@ StyleManager::StyleManager(MainWindow *main) : QDialog(main), m_main(main) {
     connect(toFile, &QPushButton::clicked, this, [=, this] {
         const auto chosen = askOverwrite(selectedStored(), namesOf(session().styles()));
         if (chosen.empty()) return;
-        session().add_styles({chosen.data(), chosen.size()});
+        addStyles(session(), chosen);
         edited();
     });
     connect(toAll, &QPushButton::clicked, this, [=, this] {
@@ -243,7 +256,7 @@ StyleManager::StyleManager(MainWindow *main) : QDialog(main), m_main(main) {
         const auto chosen = askOverwrite(selectedStored(), taken);
         if (chosen.empty()) return;
         for (auto *tab : m_main->tabs()) {
-            tab->s().add_styles({chosen.data(), chosen.size()});
+            addStyles(tab->s(), chosen);
             tab->changed();
         }
         reload();
@@ -295,7 +308,7 @@ StyleManager::StyleManager(MainWindow *main) : QDialog(main), m_main(main) {
         if (storage) return addToStorage(picked);
         const auto chosen = askOverwrite(picked, namesOf(session().styles()));
         if (chosen.empty()) return;
-        session().add_styles({chosen.data(), chosen.size()});
+        addStyles(session(), chosen);
         edited();
     };
     connect(fImport, &QPushButton::clicked, this, [importStyles] { importStyles(false); });
@@ -442,6 +455,12 @@ template <class List> int rowOfStyle(const List &styles, const QString &name) {
         if (fs::q(styles[k].name) == name) return int(k);
     return -1;
 }
+// another style than the one at `index` has the name, in whatever case (Aegisub)
+template <class List> bool nameTaken(const List &styles, const QString &name, int index) {
+    for (size_t k = 0; k < styles.size(); ++k)
+        if (int(k) != index && fs::q(styles[k].name).compare(name, Qt::CaseInsensitive) == 0) return true;
+    return false;
+}
 } // namespace
 
 // What the editor's Apply and OK do with a style of the file: `name` is the style edited (none
@@ -522,7 +541,8 @@ void StyleManager::updateButtons() {
 
 void StyleManager::addToStorage(const std::vector<fsb::StyleData> &styles) {
     for (const auto &st : askOverwrite(styles, namesOf(m_stored))) {
-        auto same = std::find_if(m_stored.begin(), m_stored.end(), [&](auto &x) { return fs::q(x.name) == fs::q(st.name); });
+        const QString name = knownAs(fs::q(st.name), namesOf(m_stored));
+        auto same = std::find_if(m_stored.begin(), m_stored.end(), [&](auto &x) { return fs::q(x.name) == name; });
         if (same != m_stored.end()) *same = st;
         else m_stored.push_back(st);
     }
@@ -547,7 +567,7 @@ void StyleManager::pasteStyles(bool storage) {
     auto &s = m_main->current()->s();
     const auto chosen = askOverwrite(v, namesOf(s.styles()));
     if (chosen.empty()) return;
-    s.add_styles({chosen.data(), chosen.size()});
+    addStyles(s, chosen);
     m_main->current()->changed();
     reload();
 }
@@ -586,11 +606,11 @@ void StyleManager::moveStyles(bool storage, int type) {
 }
 
 std::vector<fsb::StyleData> StyleManager::askOverwrite(const std::vector<fsb::StyleData> &chosen,
-                                                       const QStringList &taken) {
+                                                       QStringList taken) {
     std::vector<fsb::StyleData> out;
     bool all = false;
     for (const auto &s : chosen) {
-        if (!all && taken.contains(fs::q(s.name))) {
+        if (!all && taken.contains(fs::q(s.name), Qt::CaseInsensitive)) {
             const auto b = QMessageBox::question(this, tr("Style name collision"),
                                                  tr("A style named \"%1\" already exists. Replace it?").arg(fs::q(s.name)),
                                                  QMessageBox::Yes | QMessageBox::YesToAll | QMessageBox::No |
@@ -600,6 +620,7 @@ std::vector<fsb::StyleData> StyleManager::askOverwrite(const std::vector<fsb::St
             all = b == QMessageBox::YesToAll;
         }
         out.push_back(s);
+        taken << fs::q(s.name); // two of the chosen may differ in case only
     }
     return out;
 }
@@ -661,12 +682,12 @@ void StyleManager::editStyle(const QString &name) {
 bool StyleManager::applyToFile(int &index, const fsb::StyleData &s) {
     auto &session = m_main->current()->s();
     const auto styles = session.styles();
-    for (size_t k = 0; k < styles.size(); ++k)
-        if (int(k) != index && fs::q(styles[k].name) == fs::q(s.name)) {
-            QMessageBox::warning(this, tr("Style name conflict"),
-                                 tr("There is already a style with this name. Please choose another name."));
-            return false;
-        }
+    const QString name = fs::q(s.name);
+    if ((index < 0 || fs::q(styles[size_t(index)].name) != name) && nameTaken(styles, name, index)) {
+        QMessageBox::warning(this, tr("Style name conflict"),
+                             tr("There is already a style with this name. Please choose another name."));
+        return false;
+    }
     // Aegisub asks whether the lines (and \r tags) that used the old name follow a rename
     bool lines = true;
     if (index >= 0 && fs::q(styles[size_t(index)].name) != fs::q(s.name) &&
@@ -701,12 +722,12 @@ bool StyleManager::changeSelected(const std::vector<size_t> &others, const fsb::
 }
 
 bool StyleManager::applyToStorage(int &index, const fsb::StyleData &s) {
-    for (size_t k = 0; k < m_stored.size(); ++k)
-        if (int(k) != index && fs::q(m_stored[k].name) == fs::q(s.name)) {
-            QMessageBox::warning(this, tr("Style name conflict"),
-                                 tr("There is already a style with this name. Please choose another name."));
-            return false;
-        }
+    const QString name = fs::q(s.name);
+    if ((index < 0 || fs::q(m_stored[size_t(index)].name) != name) && nameTaken(m_stored, name, index)) {
+        QMessageBox::warning(this, tr("Style name conflict"),
+                             tr("There is already a style with this name. Please choose another name."));
+        return false;
+    }
     if (index < 0) {
         index = int(m_stored.size());
         m_stored.push_back(s);

@@ -34,8 +34,8 @@ POLISH_FALLBACK = [
 # url, sha256, {member path in the zip (a nested zip: "outer>inner") or None for the file itself: saved name}
 # and, for a source that does not keep its old versions, the sources to use when the URL is gone
 SOURCES = [
-    ("https://sjp.pl/sl/ort/sjp-hunspell-pl-20261101.zip",
-     "a29b40d80a2501ba1ad84fa17f7d177e2ebe313082f74f837a77b3135c05340c",
+    ("https://sjp.pl/sl/ort/sjp-hunspell-pl-20261204.zip",
+     "a5b9673e812930ab8ef6b8a28125f80834ca4dee61bc60a6812ea03646cbbf92",
      {"pl_PL.zip>pl_PL.aff": "pl_PL.aff", "pl_PL.zip>pl_PL.dic": "pl_PL.dic",
       "pl_PL.zip>README_pl_PL.txt": "README_pl_PL.txt"},
      POLISH_FALLBACK),

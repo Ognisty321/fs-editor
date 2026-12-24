@@ -5,7 +5,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFormLayout>
+
 #include <QGroupBox>
 #include <QKeyEvent>
 #include <QLabel>
@@ -14,6 +14,7 @@
 #include <QSettings>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <vector>
 
 KanjiTimerDialog::KanjiTimerDialog(QWidget *parent, TabPanel *tab)
@@ -23,6 +24,44 @@ KanjiTimerDialog::KanjiTimerDialog(QWidget *parent, TabPanel *tab)
     setModal(true); // it writes to rows it noted, so the grid stays as it is (Aegisub)
     setFocusPolicy(Qt::StrongFocus);
     auto *v = new QVBoxLayout(this);
+    auto button = [this](QBoxLayout *row, const QString &text, auto fn) {
+        auto *b = new QPushButton(text, this);
+        b->setAutoDefault(false);
+        b->setFocusPolicy(Qt::NoFocus); // keys go to the dialog (Enter links, arrows resize)
+        connect(b, &QPushButton::clicked, this, fn);
+        row->addWidget(b);
+        return b;
+    };
+    auto *styles = new QHBoxLayout;
+    m_src = new QComboBox(this);
+    m_dst = new QComboBox(this);
+    for (const auto &st : tab->s().styles()) m_src->addItem(fs::q(st.name)), m_dst->addItem(fs::q(st.name));
+    QSettings set;
+    m_src->setCurrentText(set.value("kanji/source").toString());
+    m_dst->setCurrentText(set.value("kanji/dest").toString());
+    m_interpolate = new QCheckBox(tr("Attempt to interpolate kanji"), this);
+    m_interpolate->setChecked(set.value("kanji/interpolate", true).toBool());
+    for (auto [label, box] : {std::pair{tr("Source:"), m_src}, std::pair{tr("Dest:"), m_dst}}) {
+        box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); // a long name does not widen the window
+        box->setMinimumContentsLength(10);
+        styles->addWidget(new QLabel(label, this));
+        styles->addWidget(box, 1);
+    }
+    styles->addWidget(m_interpolate);
+    m_start = button(styles, tr("Start"), [this] {
+        if (m_src->currentText() == m_dst->currentText()) {
+            QMessageBox::warning(this, windowTitle(), tr("The source and destination styles must be different."));
+            return;
+        }
+        QSettings st;
+        st.setValue("kanji/source", m_src->currentText());
+        st.setValue("kanji/dest", m_dst->currentText());
+        m_changes.clear();
+        m_srcRow = find(-1, m_src->currentText(), 1);
+        m_dstRow = find(-1, m_dst->currentText(), 1);
+        reset();
+    });
+    v->addLayout(styles);
     auto *textBox = new QGroupBox(tr("Text"), this);
     auto *tv = new QVBoxLayout(textBox);
     m_srcView = new QLabel(textBox);
@@ -38,65 +77,29 @@ KanjiTimerDialog::KanjiTimerDialog(QWidget *parent, TabPanel *tab)
     v->addWidget(textBox);
 
     auto *row = new QHBoxLayout;
-    auto *styles = new QGroupBox(tr("Styles"), this);
-    auto *sf = new QFormLayout(styles);
-    m_src = new QComboBox(styles);
-    m_dst = new QComboBox(styles);
-    for (const auto &st : tab->s().styles()) m_src->addItem(fs::q(st.name)), m_dst->addItem(fs::q(st.name));
-    QSettings set;
-    m_src->setCurrentText(set.value("kanji/source").toString());
-    m_dst->setCurrentText(set.value("kanji/dest").toString());
-    m_interpolate = new QCheckBox(tr("Attempt to interpolate kanji"), styles);
-    m_interpolate->setChecked(set.value("kanji/interpolate", true).toBool());
-    sf->addRow(tr("Source:"), m_src);
-    sf->addRow(tr("Dest:"), m_dst);
-    sf->addRow(m_interpolate);
-    row->addWidget(styles, 1);
-
-    auto *cmds = new QGroupBox(tr("Commands"), this);
-    auto *cv = new QVBoxLayout(cmds);
-    auto button = [&](const QString &text, auto fn) {
-        auto *b = new QPushButton(text, cmds);
-        b->setAutoDefault(false);
-        b->setFocusPolicy(Qt::NoFocus); // keys go to the dialog (Enter links, arrows resize)
-        connect(b, &QPushButton::clicked, this, fn);
-        cv->addWidget(b);
-    };
-    button(tr("Start"), [this] {
-        if (m_src->currentText() == m_dst->currentText()) {
-            QMessageBox::warning(this, windowTitle(), tr("The source and destination styles must be different."));
-            return;
-        }
-        QSettings st;
-        st.setValue("kanji/source", m_src->currentText());
-        st.setValue("kanji/dest", m_dst->currentText());
-        m_changes.clear();
-        m_srcRow = find(-1, m_src->currentText(), 1);
-        m_dstRow = find(-1, m_dst->currentText(), 1);
-        reset();
-    });
-    button(tr("Link"), [this] { link(); });
-    button(tr("Unlink"), [this] {
+    button(row, tr("Link"), [this] { link(); });
+    button(row, tr("Unlink"), [this] {
         if (!m_kt->undo()) QApplication::beep();
         refresh();
     });
-    button(tr("Skip source line"), [this] {
+    row->addSpacing(12);
+    button(row, tr("Skip source line"), [this] {
         m_srcRow = find(m_srcRow, m_src->currentText(), 1);
         reset();
     });
-    button(tr("Skip dest line"), [this] {
+    button(row, tr("Skip dest line"), [this] {
         m_dstRow = find(m_dstRow, m_dst->currentText(), 1);
         reset();
     });
-    button(tr("Go back a line"), [this] {
+    row->addSpacing(12);
+    button(row, tr("Go back a line"), [this] {
         if (!m_changes.empty()) m_changes.pop_back();
         m_srcRow = find(m_srcRow, m_src->currentText(), -1);
         m_dstRow = find(m_dstRow, m_dst->currentText(), -1);
         reset();
     });
-    button(tr("Accept line"), [this] { acceptLine(); });
-    button(tr("Close"), [this] { close(); });
-    row->addWidget(cmds);
+    button(row, tr("Accept line"), [this] { acceptLine(); });
+    row->addStretch();
     v->addLayout(row);
     auto *help = new QLabel(tr("Right / Left: longer / shorter destination selection\n"
                                "Up / Down: longer / shorter source selection\n"
@@ -104,10 +107,14 @@ KanjiTimerDialog::KanjiTimerDialog(QWidget *parent, TabPanel *tab)
                                "Backspace: unlink the last group"),
                             this);
     help->setEnabled(false);
-    v->addWidget(help);
+    auto *bottom = new QHBoxLayout;
+    bottom->addWidget(help, 1);
+    button(bottom, tr("Close"), [this] { close(); });
+    bottom->setAlignment(bottom->itemAt(1)->widget(), Qt::AlignBottom);
+    v->addLayout(bottom);
     connect(m_interpolate, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("kanji/interpolate", on); });
     refresh();
-    resize(720, sizeHint().height());
+    resize(std::max(720, sizeHint().width()), sizeHint().height());
 }
 
 // The next (step 1) or previous (step -1) non-empty line in the style.
@@ -153,7 +160,10 @@ void KanjiTimerDialog::refresh() {
     if (!st.sel_dst.empty()) dst << span(fs::q(st.sel_dst), sel);
     if (!st.rest_dst.empty()) dst << span(fs::q(st.rest_dst), "");
     const QString bar = span("|", sep);
-    m_srcView->setText(src.join(bar));
+    // before the first start: what to do, and Enter does it
+    const bool idle = m_dstRow < 0 && m_changes.empty();
+    m_start->setDefault(idle);
+    m_srcView->setText(idle ? tr("Choose the source and destination styles, then click Start.") : src.join(bar));
     m_dstView->setText(dst.join(bar));
 }
 
@@ -189,6 +199,7 @@ void KanjiTimerDialog::keyPressEvent(QKeyEvent *e) {
     case Qt::Key_Down: m_kt->adjust(0, false); break;
     case Qt::Key_Return:
     case Qt::Key_Enter: {
+        if (m_start->isDefault()) return m_start->click();
         const auto st = m_kt->state();
         if (st.remaining_src == 0 && st.remaining_dst == 0) acceptLine();
         else link();

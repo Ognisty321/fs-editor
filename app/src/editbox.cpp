@@ -22,6 +22,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFontDialog>
+#include <QHash>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -34,6 +35,7 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QStyleHints>
 #include <QStyledItemDelegate>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
@@ -45,13 +47,81 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
+
+namespace {
+// Kainote's numbers changed with the right button held: 8 px up or down steps by 1, 10 px sideways
+// by 10. The context menu opens only when the mouse did not move.
+class NumberDrag : public QObject {
+public:
+    // grab: whether the press at that place takes hold of a number
+    NumberDrag(QWidget *w, std::function<bool(const QMouseEvent *)> grab, std::function<void(int)> step)
+        : QObject(w), m_grab(std::move(grab)), m_step(std::move(step)) {
+        w->installEventFilter(this);
+    }
+    bool eventFilter(QObject *o, QEvent *e) override {
+        switch (e->type()) {
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick: {
+            const auto *me = static_cast<QMouseEvent *>(e);
+            m_moved = false;
+            m_held = me->button() == Qt::RightButton && m_grab(me);
+            m_at = me->globalPosition().toPoint();
+            if (m_held) static_cast<QWidget *>(o)->setFocus(Qt::MouseFocusReason);
+            return m_held;
+        }
+        case QEvent::MouseMove: {
+            if (!m_held) return false;
+            const QPoint now = static_cast<QMouseEvent *>(e)->globalPosition().toPoint(), d = now - m_at;
+            const bool sideways = std::abs(d.x()) > std::abs(d.y());
+            if (sideways ? std::abs(d.x()) < 10 : std::abs(d.y()) < 8) return true;
+            m_at = now;
+            m_moved = true;
+            m_step(sideways ? (d.x() > 0 ? 10 : -10) : (d.y() < 0 ? 1 : -1));
+            return true;
+        }
+        case QEvent::MouseButtonRelease: {
+            const auto *me = static_cast<QMouseEvent *>(e);
+            if (!m_held || me->button() != Qt::RightButton) return false;
+            m_held = false;
+            // where a press opens the menu (not on Windows), the one held back then
+            if (!m_moved && QGuiApplication::styleHints()->contextMenuTrigger() == Qt::ContextMenuTrigger::Press) {
+                QContextMenuEvent menu(QContextMenuEvent::Mouse, me->position().toPoint(), me->globalPosition().toPoint(),
+                                       me->modifiers());
+                QApplication::sendEvent(o, &menu);
+            }
+            return true;
+        }
+        case QEvent::ContextMenu:
+            if (static_cast<QContextMenuEvent *>(e)->reason() != QContextMenuEvent::Mouse) return false;
+            if (!m_held && !std::exchange(m_moved, false)) return false;
+            e->accept();
+            return true;
+        default: return false;
+        }
+    }
+private:
+    std::function<bool(const QMouseEvent *)> m_grab;
+    std::function<void(int)> m_step;
+    QPoint m_at;
+    bool m_held = false, m_moved = false;
+};
+} // namespace
 
 // ---- TimeEdit ---------------------------------------------------------------
 
 TimeEdit::TimeEdit(QWidget *parent) : QLineEdit(parent) {
     setFrames(false);
+    new NumberDrag(
+        this,
+        [this](const QMouseEvent *e) {
+            m_dragUnit = unitAt(e->position().toPoint());
+            return true;
+        },
+        [this](int n) { step(n, m_dragUnit); });
     connect(this, &QLineEdit::textEdited, this, [this] { emit edited(); });
 }
 
@@ -90,9 +160,16 @@ qint64 TimeEdit::frame() const {
 }
 
 void TimeEdit::wheelEvent(QWheelEvent *e) {
-    const int step = m_wheel.take(e->angleDelta().y());
-    if (!step) return;
-    setMs(std::max<qint64>(0, ms() + step * 10), std::max<qint64>(0, frame() + step));
+    if (const int n = m_wheel.take(e->angleDelta().y())) step(n, unitAt(e->position().toPoint()));
+}
+
+qint64 TimeEdit::unitAt(const QPoint &pos) {
+    const int at = cursorPositionAt(pos), colon = int(displayText().indexOf(':'));
+    return at <= colon ? 3600000 : at <= colon + 3 ? 60000 : at <= colon + 6 ? 1000 : 10;
+}
+
+void TimeEdit::step(int n, qint64 unit) {
+    setMs(std::max<qint64>(0, ms() + n * unit), std::max<qint64>(0, frame() + n));
     emit edited();
 }
 
@@ -490,6 +567,14 @@ void SubsTextEdit::mouseDoubleClickEvent(QMouseEvent *e) {
 void SubsTextEdit::contextMenuEvent(QContextMenuEvent *e) {
     std::unique_ptr<QMenu> m(createStandardContextMenu(e->pos()));
     QAction *const first = m->actions().value(0); // the standard actions follow ours
+    // the line's text has no undo of its own: these are the window's
+    if (auto *mw = qobject_cast<MainWindow *>(window()); mw && !isUndoRedoEnabled())
+        for (const QString id : {"undo", "redo"})
+            if (auto *a = m->findChild<QAction *>("edit-" + id), *own = mw->action(id); a && own) {
+                a->disconnect();
+                a->setEnabled(own->isEnabled());
+                connect(a, &QAction::triggered, own, &QAction::trigger);
+            }
     const QTextCursor at = cursorForPosition(e->pos());
     const QTextBlock block = at.block();
     const QString t = block.text();
@@ -599,30 +684,48 @@ void SubsTextEdit::contextMenuEvent(QContextMenuEvent *e) {
     m->exec(e->globalPos());
 }
 
-// Kainote: Shift+wheel over a number (a tag's value) steps it by 1, or by 0.1 right of its point.
-void SubsTextEdit::wheelEvent(QWheelEvent *e) {
-    const int delta = e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x(); // Shift may turn it
-    if (e->modifiers() != Qt::ShiftModifier || !delta) return QPlainTextEdit::wheelEvent(e);
-    const QString t = toPlainText();
-    const int at = cursorForPosition(e->position().toPoint()).position();
+// The number (a tag's value) at `at`, and what it steps by: 1, or 0.1 right of its point (Kainote)
+bool SubsTextEdit::numberAt(int at, int &start, int &end, double &step) const {
+    const QString t = text();
     const auto numeric = [&t](int i) { return t[i].isDigit() || t[i] == '.' || t[i] == '-'; };
-    int s = at, end = at;
-    while (s > 0 && numeric(s - 1)) --s;
+    start = end = at;
+    while (start > 0 && numeric(start - 1)) --start;
     while (end < t.size() && numeric(end)) ++end;
     // not the digits of a colour or alpha (&H0000FF&)
-    int hex = s;
+    int hex = start;
     while (hex > 0 && isxdigit(t[hex - 1].toLatin1())) --hex;
-    bool ok = s < end && !(hex >= 2 && t.mid(hex - 2, 2).compare("&H", Qt::CaseInsensitive) == 0);
-    const double v = ok ? t.mid(s, end - s).toDouble(&ok) : 0;
-    const int turn = m_wheel.take(delta);
-    if (!ok || !turn) return e->accept();
-    const int dot = int(t.indexOf('.', s));
-    const double step = (dot >= 0 && dot < at && dot < end ? 0.1 : 1) * turn;
+    if (start == end || (hex >= 2 && t.mid(hex - 2, 2).compare("&H", Qt::CaseInsensitive) == 0)) return false;
+    const int dot = int(t.indexOf('.', start));
+    step = dot >= 0 && dot < at && dot < end ? 0.1 : 1;
+    bool ok;
+    t.mid(start, end - start).toDouble(&ok);
+    return ok;
+}
+
+int SubsTextEdit::stepNumber(int start, int end, double by) {
+    const double v = text().mid(start, end - start).toDouble();
+    const QString now = QString::number(std::round((v + by) * 1000) / 1000 + 0.0, 'g', 12); // + 0.0: no "-0"
     QTextCursor c(document());
-    c.setPosition(s);
+    c.setPosition(start);
     c.setPosition(end, QTextCursor::KeepAnchor);
-    c.insertText(QString::number(std::round((v + step) * 1000) / 1000 + 0.0, 'g', 12)); // + 0.0: no "-0"
+    c.insertText(now);
+    return start + int(now.size());
+}
+
+// Kainote: Shift+wheel over a number steps it, Ctrl+wheel changes the size of the text
+void SubsTextEdit::wheelEvent(QWheelEvent *e) {
+    const int delta = e->angleDelta().y() ? e->angleDelta().y() : e->angleDelta().x(); // Shift may turn it
+    if ((e->modifiers() != Qt::ShiftModifier && e->modifiers() != Qt::ControlModifier) || !delta)
+        return QPlainTextEdit::wheelEvent(e);
     e->accept();
+    int start = 0, end = 0;
+    double step = 0;
+    const bool size = e->modifiers() == Qt::ControlModifier;
+    const bool ok = size || numberAt(cursorForPosition(e->position().toPoint()).position(), start, end, step);
+    const int turn = m_wheel.take(delta);
+    if (!ok || !turn) return;
+    if (size) emit textSizeStepped(turn);
+    else stepNumber(start, end, step * turn);
 }
 
 SubsTextEdit::SubsTextEdit(QWidget *parent) : QPlainTextEdit(parent) {
@@ -637,6 +740,26 @@ SubsTextEdit::SubsTextEdit(QWidget *parent) : QPlainTextEdit(parent) {
     colors();
     connect(theme::notifier(), &theme::Notifier::changed, this, colors);
     setTabChangesFocus(true);
+    // Kainote: a number is dragged with Shift and the right button too
+    new NumberDrag(
+        viewport(),
+        [this](const QMouseEvent *e) {
+            int end;
+            if (e->modifiers() != Qt::ShiftModifier ||
+                !numberAt(cursorForPosition(e->position().toPoint()).position(), m_dragStart, end, m_dragStep))
+                return false;
+            ++m_dragId;
+            return true;
+        },
+        [this](int n) {
+            int start, end;
+            double step;
+            // from its first character: the number may have got shorter than the place pressed
+            if (!numberAt(m_dragStart, start, end, step)) return;
+            m_dragging = true;
+            stepNumber(start, end, m_dragStep * n);
+            m_dragging = false;
+        });
     auto *tags = new QStandardItemModel(this);
     for (const TagHelp &t : kTags) {
         auto *item = new QStandardItem(QString::fromLatin1(t.name));
@@ -677,7 +800,7 @@ void SubsTextEdit::markSameWord() {
     m_sameWordOf = sel.selectedText();
     const QString &word = m_sameWordOf;
     if (!word.isEmpty() && word[0].isLetterOrNumber()) {
-        const QString t = toPlainText();
+        const QString t = text();
         const auto inWord = [](QChar c) { return c.isLetterOrNumber() || c == '_'; };
         for (qsizetype p = 0; (p = t.indexOf(word, p, Qt::CaseInsensitive)) >= 0; p += word.size()) {
             const qsizetype end = p + word.size();
@@ -699,7 +822,7 @@ void SubsTextEdit::markSameWord() {
 // Kainote's brace matching: the bracket at the cursor, else the one just before it, and its pair
 void SubsTextEdit::matchBraces() {
     QList<QTextEdit::ExtraSelection> marks;
-    const QString t = toPlainText();
+    const QString t = text();
     const int at = textCursor().position();
     static const QString opening = "{(", closing = "})";
     for (const int p : {at, at - 1}) {
@@ -731,7 +854,7 @@ void SubsTextEdit::matchBraces() {
 void SubsTextEdit::updateCalltip() {
     rust::String tip;
     const auto r = hasFocus() && QSettings().value("edit/callTips", false).toBool()
-                       ? fsb::calltip(fs::Utf8(toPlainText()), size_t(textCursor().position()), tip)
+                       ? fsb::calltip(fs::Utf8(text()), size_t(textCursor().position()), tip)
                        : rust::Vec<size_t>{};
     if (r.empty()) {
         if (m_calltip) m_calltip->hide();
@@ -761,8 +884,13 @@ void SubsTextEdit::focusOutEvent(QFocusEvent *e) {
     QPlainTextEdit::focusOutEvent(e);
 }
 
+QString SubsTextEdit::text() const {
+    QString t = document()->toRawText();
+    return t.replace(QChar::ParagraphSeparator, '\n').replace(QChar::LineSeparator, '\n');
+}
+
 void SubsTextEdit::setText(const QString &t) {
-    if (t == toPlainText()) return;
+    if (t == text()) return;
     const int pos = textCursor().position();
     setPlainText(t);
     auto c = textCursor();
@@ -771,6 +899,14 @@ void SubsTextEdit::setText(const QString &t) {
 }
 
 namespace {
+// Compiled once: a tag edit asks the same of every selected line.
+QRegularExpression compiled(const QString &re) {
+    static QHash<QString, QRegularExpression> all;
+    auto it = all.find(re);
+    if (it == all.end()) it = all.insert(re, QRegularExpression(re));
+    return *it;
+}
+
 // Matches of `re` outside \t(...): Aegisub reads and edits a block's own tags, not animated ones.
 QList<QRegularExpressionMatch> topLevel(const QString &text, const QRegularExpression &re) {
     QList<QRegularExpressionMatch> out;
@@ -783,11 +919,9 @@ QList<QRegularExpressionMatch> topLevel(const QString &text, const QRegularExpre
     }
     return out;
 }
-} // namespace
 
 // The override block Aegisub edits at `pos`: the one containing or touching it, else {-1, -1}.
-std::pair<int, int> SubsTextEdit::blockAt(int pos) const {
-    const QString t = toPlainText();
+std::pair<int, int> blockAt(const QString &t, int pos) {
     const int open = pos > 0 ? int(t.lastIndexOf('{', pos - 1)) : -1;
     if (open > (pos > 0 ? int(t.lastIndexOf('}', pos - 1)) : -1)) {
         const int close = int(t.indexOf('}', pos));
@@ -799,13 +933,13 @@ std::pair<int, int> SubsTextEdit::blockAt(int pos) const {
     return {-1, -1};
 }
 
-QString SubsTextEdit::tagValue(const QRegularExpression &re, int pos) const {
-    const auto [open, close] = blockAt(pos);
-    const auto ms = topLevel(toPlainText().left(open >= 0 ? close + 1 : pos), re);
+// Capture 1 of the last `re` among the tags in effect at `pos` (Aegisub's), empty if none
+QString tagValue(const QString &t, const QString &re, int pos) {
+    const auto [open, close] = blockAt(t, pos);
+    const auto ms = topLevel(t.left(open >= 0 ? close + 1 : pos), compiled(re));
     return ms.isEmpty() ? QString() : ms.last().captured(1);
 }
 
-namespace {
 // The tags of "\\fs50\\t(\\b1)\\i1" one by one, those inside parentheses with the tag they belong to.
 QStringList tagList(const QString &tags) {
     QStringList out;
@@ -818,59 +952,187 @@ QStringList tagList(const QString &tags) {
     return out;
 }
 
-// Puts `tag` into an override block's text, in place of a tag of the same name.
-void putTag(QString &blk, const QString &tag) {
+QString tagName(const QString &tag) {
     static const QRegularExpression nameRe("^\\\\(\\d?[a-zA-Z]+)");
-    const QString name = nameRe.match(tag).captured(1);
+    return nameRe.match(tag).captured(1);
+}
+
+// The tags `tag` takes the place of in a block, empty for one that adds to them.
+QString sameTag(const QString &tag) {
+    const QString name = tagName(tag);
     // \c is \1c; a font's or a style's name runs into its tag's; animations add up
     const QString re = name.isEmpty() || name == "t"  ? QString()
                        : name == "1c" || name == "c"  ? QString("1?c(?![a-zA-Z])")
                        : name.startsWith("fn")        ? QString("fn")
                        : name.startsWith('r')         ? QString("r")
                                                       : QRegularExpression::escape(name) + "(?![a-zA-Z])";
-    if (re.isEmpty()) {
-        blk += tag;
-        return;
-    }
-    const auto ms = topLevel(blk, QRegularExpression("\\\\" + re + "[^\\\\}]*"));
+    return re.isEmpty() ? QString() : "\\\\" + re + "[^\\\\}]*";
+}
+
+// Puts `tag` into an override block's text, in place of a tag of the same name.
+void putTag(QString &blk, const QString &tag) {
+    const QString re = sameTag(tag);
+    const auto ms = re.isEmpty() ? QList<QRegularExpressionMatch>() : topLevel(blk, compiled(re));
     for (auto i = ms.size(); i-- > 0;)
         blk.replace(ms[i].capturedStart(), ms[i].capturedLength(), i ? QString() : tag);
     if (ms.isEmpty()) blk += tag;
 }
-} // namespace
 
-// Insert `\tag` (or several) into the override block at the cursor, or a new `{\tag}`;
-// an existing tag of the same name in that block is replaced.
-void SubsTextEdit::insertTag(const QString &tag) {
-    QString t = toPlainText();
-    int pos = textCursor().position();
-    if (const auto [open, close] = blockAt(pos); open >= 0) {
-        QString blk = t.mid(open + 1, close - open - 1);
+// Inserts `\tag` (or several) into the override block at `from`, or a new `{\tag}`; an existing tag
+// of the same name in that block is replaced. The selection stays on what it was, past the tag.
+void insertTag(TagLine &l, const QString &tag) {
+    const auto size = l.text.size();
+    int pos;
+    if (const auto [open, close] = blockAt(l.text, l.from); open >= 0) {
+        QString blk = l.text.mid(open + 1, close - open - 1);
         for (const QString &one : tagList(tag)) putTag(blk, one);
-        t.replace(open + 1, close - open - 1, blk);
+        l.text.replace(open + 1, close - open - 1, blk);
         pos = open + 1 + int(blk.size()) + 1;
     } else {
-        t.insert(pos, "{" + tag + "}");
-        pos += int(tag.size()) + 2;
+        l.text.insert(l.from, "{" + tag + "}");
+        pos = l.from + int(tag.size()) + 2;
     }
-    setPlainText(t);
-    auto c = textCursor();
-    c.setPosition(pos);
-    setTextCursor(c);
+    l.to = l.to > l.from ? std::max(pos, l.to + int(l.text.size() - size)) : pos;
+    l.from = pos;
 }
 
-// \b, \i, \u, \s: flip the state in effect (the style's unless a tag sets it) at the cursor,
-// or around the selection.
-void SubsTextEdit::toggleTag(const QString &name, bool styleOn) {
-    auto c = textCursor();
-    const QString v = tagValue(QRegularExpression("\\\\" + name + "(\\d+)(?![0-9a-zA-Z])"), c.selectionStart());
-    const bool on = v.isEmpty() ? styleOn : v != "0";
-    if (c.hasSelection()) {
-        c.insertText(QString("{\\%1%2}%3{\\%1%4}").arg(name, on ? "0" : "1", c.selectedText(), on ? "1" : "0"));
-        return;
+// Inserts `tag`, and `back` after the selection when there is one, but for the tags the block
+// there sets anyway.
+void wrapTag(TagLine &l, const QString &tag, const QString &back) {
+    const auto block = blockAt(l.text, l.to);
+    if (l.to > l.from && (block.first < 0 || block != blockAt(l.text, l.from))) {
+        const QString there = block.first < 0 ? QString() : l.text.mid(block.first, block.second - block.first);
+        const auto sets = [&there](const QString &re) { return !topLevel(there, compiled(re)).isEmpty(); };
+        QString rest;
+        for (const QString &one : tagList(back))
+            if (!sets(sameTag(one)) && !sets(sameTag("\\r"))) rest += one;
+        if (!rest.isEmpty()) {
+            TagLine end = l;
+            end.from = end.to;
+            insertTag(end, rest);
+            if (block.first >= 0 && block.second < l.to) l.to += int(end.text.size() - l.text.size());
+            l.text = end.text;
+        }
     }
-    insertTag("\\" + name + (on ? "0" : "1"));
+    insertTag(l, tag);
 }
+
+QString colorTag(int which, const QColor &c) {
+    return QString::asprintf("\\%dc&H%02X%02X%02X&", which, c.blue(), c.green(), c.red());
+}
+QString alphaTag(int which, const QColor &c) { return QString::asprintf("\\%da&H%02X&", which, 255 - c.alpha()); }
+
+QColor styleColor(const fsb::StyleData &st, int which) {
+    const rust::String *colors[] = {&st.primary, &st.secondary, &st.outline_color, &st.back};
+    return st.name.empty() ? QColor(Qt::white) : assColor(fs::q(*colors[which - 1]));
+}
+
+// The colour in effect at the line's place, the style's unless a tag sets it (Aegisub)
+QColor lineColor(const TagLine &l, int which) {
+    QColor c = styleColor(*l.style, which);
+    const QString color =
+        which == 1 ? QString(R"(\\1?c&H([0-9A-Fa-f]+))") : QString(R"(\\%1c&H([0-9A-Fa-f]+))").arg(which);
+    if (const QString v = tagValue(l.text, color, l.from); !v.isEmpty()) {
+        const QColor o = assColor(v);
+        c.setRgb(o.red(), o.green(), o.blue(), c.alpha());
+    }
+    if (const QString a = tagValue(l.text, QString(R"(\\(?:%1a|alpha)&H([0-9A-Fa-f]+))").arg(which), l.from); !a.isEmpty())
+        c.setAlpha(255 - int(a.toUInt(nullptr, 16) & 0xff));
+    return c;
+}
+
+// The tags that bring back what `tag` changes: the values in effect at the line's place, from a tag
+// before it or the style (Kainote). None for a tag that is the whole line's or a moment's.
+QString tagBefore(const TagLine &l, const QString &tag) {
+    static const QStringList wholeLine = {"t",  "pos", "move", "org", "fad", "fade", "clip", "iclip", "an",
+                                          "a",  "q",   "k",    "K",   "kf",  "ko",   "kt"};
+    const fsb::StyleData &st = *l.style;
+    const bool styled = !st.name.empty(); // a tag without a value is the style's, whatever that is
+    QString out;
+    for (const QString &one : tagList(tag)) {
+        const QString name = tagName(one);
+        if (name.isEmpty() || wholeLine.contains(name)) continue;
+        if (name.startsWith("fn")) {
+            const QString v = tagValue(l.text, R"(\\fn([^\\}]+))", l.from);
+            out += "\\fn" + (v.isEmpty() ? fs::q(st.font) : v);
+            continue;
+        }
+        if (name.startsWith('r')) {
+            out += "\\r" + tagValue(l.text, R"(\\r([^\\}]*))", l.from);
+            continue;
+        }
+        const int which = name.size() == 2 && name[0].isDigit() ? name[0].digitValue() : name == "c" ? 1 : 0;
+        const bool color = which >= 1 && which <= 4 && name.endsWith('c');
+        const bool alpha = which >= 1 && which <= 4 && name.endsWith('a');
+        // the tags that set the same value under another name
+        const QString names = color && which == 1               ? QString("1?c")
+                              : alpha                           ? name + "|alpha"
+                              : name == "fr" || name == "frz"   ? QString("frz?")
+                              : name == "xbord" || name == "ybord" ? name + "|bord"
+                              : name == "xshad" || name == "yshad" ? name + "|shad"
+                                                                : QRegularExpression::escape(name);
+        QString v = tagValue(l.text, QString(R"(\\(?:%1)(?![a-zA-Z])([^\\}]*))").arg(names), l.from);
+        if (v.isEmpty() && styled) {
+            if (color) {
+                out += "\\" + name + colorTag(which, styleColor(st, which)).mid(3);
+                continue;
+            }
+            if (alpha) {
+                out += alphaTag(which, styleColor(st, which));
+                continue;
+            }
+            if (name == "alpha") {
+                for (int k = 1; k <= 4; ++k) out += alphaTag(k, styleColor(st, k));
+                continue;
+            }
+            const double value = name == "b"                     ? st.bold
+                                 : name == "i"                   ? st.italic
+                                 : name == "u"                   ? st.underline
+                                 : name == "s"                   ? st.strikeout
+                                 : name == "fs"                  ? st.size
+                                 : name == "fscx"                ? st.scale_x
+                                 : name == "fscy"                ? st.scale_y
+                                 : name == "fsp"                 ? st.spacing
+                                 : name == "fr" || name == "frz" ? st.angle
+                                 : name == "fe"                  ? st.encoding
+                                 : name.endsWith("bord")         ? st.outline
+                                 : name.endsWith("shad")         ? st.shadow
+                                                                 : 0;
+            v = QString::number(value, 'g', 12);
+        }
+        out += "\\" + name + v;
+    }
+    return out;
+}
+
+struct LineFont {
+    QString family;
+    double size;
+    bool on[4]; // b, i, u, s
+};
+
+// The font in effect at the line's place (Aegisub)
+LineFont lineFont(const TagLine &l) {
+    const fsb::StyleData &st = *l.style;
+    const auto value = [&l](const QString &re) { return tagValue(l.text, re, l.from); };
+    const QString family = value(R"(\\fn([^\\}]+))"), size = value(R"(\\fs([\d.]+))");
+    LineFont f{family.isEmpty() ? fs::q(st.font) : family, size.isEmpty() ? st.size : size.toDouble(),
+               {st.bold, st.italic, st.underline, st.strikeout}};
+    for (int k = 0; k < 4; ++k)
+        if (const QString v = value(QString(R"(\\%1([\d.]+))").arg(QLatin1Char("bius"[k]))); !v.isEmpty())
+            f.on[k] = v.toDouble() != 0;
+    return f;
+}
+
+// The alignment (1-9) the line's \an or \a sets, 0 if none does
+int tagAlignment(const QString &text) {
+    static const QRegularExpression re(R"(\{[^}]*?\\(an?)(\d+))");
+    const auto m = re.match(text);
+    int a = m.captured(2).toInt();
+    if (m.captured(1) == "a") a = (a & 3) ? (a & 3) + (a & 4 ? 6 : a & 8 ? 3 : 0) : 0; // SSA's numbering
+    return a <= 9 ? a : 0;
+}
+} // namespace
 
 void SubsTextEdit::keyPressEvent(QKeyEvent *e) {
     if (m_completer->popup()->isVisible() &&
@@ -881,7 +1143,7 @@ void SubsTextEdit::keyPressEvent(QKeyEvent *e) {
     }
     // Kainote's quote changing: " opens with „ and closes an open one with ”
     if (e->text() == "\"" && QSettings().value("edit/changeQuotes", false).toBool()) {
-        const QString before = toPlainText().left(textCursor().position());
+        const QString before = text().left(textCursor().position());
         return insertPlainText(before.lastIndexOf(QChar(0x201E)) > before.lastIndexOf(QChar(0x201D)) ? QChar(0x201D)
                                                                                                      : QChar(0x201E));
     }
@@ -890,7 +1152,7 @@ void SubsTextEdit::keyPressEvent(QKeyEvent *e) {
     if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) return; // a line breaks with \N, not Enter
     QPlainTextEdit::keyPressEvent(e);
     // tag autocomplete after a backslash
-    const QString before = toPlainText().left(textCursor().position());
+    const QString before = text().left(textCursor().position());
     static const QRegularExpression tail("\\\\([0-9a-zA-Z]*)$");
     const auto m = tail.match(before);
     if (m.hasMatch() && before.lastIndexOf('{') > before.lastIndexOf('}')) {
@@ -924,33 +1186,32 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     m_fontButton = tool("F", tr("Font selection"));
     m_fontButton->setProperty("command", "editFont");
     connect(m_fontButton, &QToolButton::clicked, this, [this] {
-        // Aegisub: start from the font in effect at the cursor and set only what changed
-        const auto st = lineStyle();
-        const int pos = m_text->textCursor().position();
-        const auto value = [&](const QString &n) {
-            return m_text->tagValue(QRegularExpression("\\\\" + n + (n == "fn" ? "([^\\\\}]+)" : "([\\d.]+)")), pos);
-        };
-        QFont start(value("fn").isEmpty() ? fs::q(st.font) : value("fn"));
-        if (const double size = value("fs").isEmpty() ? st.size : value("fs").toDouble(); size > 0)
-            start.setPointSizeF(size);
-        const bool styleFlags[] = {st.bold, st.italic, st.underline, st.strikeout};
-        bool was[4];
-        for (int k = 0; k < 4; ++k) {
-            const QString v = value(QString(QLatin1Char("bius"[k])) + "(?=\\d)");
-            was[k] = v.isEmpty() ? styleFlags[k] : v.toDouble() != 0;
-        }
-        start.setBold(was[0]);
-        start.setItalic(was[1]);
-        start.setUnderline(was[2]);
-        start.setStrikeOut(was[3]);
+        // Aegisub: start from the font in effect at the cursor; each line gets what is not its own
+        const auto lines = tagLines();
+        if (lines.empty()) return;
+        const LineFont was = lineFont(lines.front());
+        QFont start(was.family);
+        if (was.size > 0) start.setPointSizeF(was.size);
+        start.setBold(was.on[0]);
+        start.setItalic(was.on[1]);
+        start.setUnderline(was.on[2]);
+        start.setStrikeOut(was.on[3]);
         bool ok;
         const QFont f = QFontDialog::getFont(&ok, start, this);
-        if (!ok) return;
-        if (f.family() != start.family()) m_text->insertTag("\\fn" + f.family());
-        if (f.pointSizeF() != start.pointSizeF()) m_text->insertTag("\\fs" + QString::number(f.pointSizeF()));
         const bool now[] = {f.bold(), f.italic(), f.underline(), f.strikeOut()};
-        for (int k = 0; k < 4; ++k)
-            if (now[k] != was[k]) m_text->insertTag(QString("\\%1%2").arg(QLatin1Char("bius"[k])).arg(int(now[k])));
+        const bool sameName = f.family() == start.family(), sameSize = f.pointSizeF() == start.pointSizeF();
+        if (!ok || (sameName && sameSize && std::ranges::equal(now, was.on))) return;
+        editTags([&, first = true](TagLine &l) mutable {
+            const LineFont own = lineFont(l);
+            // the dialog may show the active line's own font by another name or size
+            const bool active = std::exchange(first, false);
+            QString tags;
+            if (active ? !sameName : f.family().compare(own.family, Qt::CaseInsensitive) != 0) tags += "\\fn" + f.family();
+            if (active ? !sameSize : f.pointSizeF() != own.size) tags += "\\fs" + QString::number(f.pointSizeF());
+            for (int k = 0; k < 4; ++k)
+                if (now[k] != own.on[k]) tags += QString("\\%1%2").arg(QLatin1Char("bius"[k])).arg(int(now[k]));
+            if (!tags.isEmpty()) insertTag(l, tags);
+        });
     });
     const char *toggles[][3] = {{"b", QT_TR_NOOP("Bold"), "editBold"},
                                 {"i", QT_TR_NOOP("Italic"), "editItalic"},
@@ -1025,6 +1286,12 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     m_timeRadio = new QRadioButton(tr("Time"), this);
     m_frameRadio = new QRadioButton(tr("Frames"), this);
     m_timeRadio->setChecked(true);
+    m_frameRadio->setEnabled(false);
+    connect(m_tab, &TabPanel::statusChanged, this, [this] {
+        const bool times = m_tab->video()->hasTimes();
+        m_frameRadio->setEnabled(times);
+        if (!times && m_framesMode) m_timeRadio->setChecked(true);
+    });
     m_showInitial = new QCheckBox(tr("Show original"), this);
     m_showInitial->setToolTip(tr("Show the contents of the subtitle line when it was first selected above the edit "
                                  "box. This is sometimes useful when editing subtitles or translating subtitles into "
@@ -1064,6 +1331,7 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     tlv->setContentsMargins(0, 0, 0, 0);
     m_original = new SubsTextEdit(m_tlBox);
     m_original->setFont(QSettings().value("edit/font", m_original->font()).value<QFont>());
+    m_original->setToolTip(tr("Original text"));
     tlv->addWidget(m_original, 1);
     auto *tlb = new QHBoxLayout;
     auto *pasteSel = new QPushButton(tr("Paste the selected"), m_tlBox);
@@ -1096,6 +1364,7 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
 
     m_initialView = new QPlainTextEdit(this);
     m_initialView->setReadOnly(true);
+    m_initialView->setToolTip(tr("Text before editing"));
     m_initialView->setFont(QSettings().value("edit/font", m_initialView->font()).value<QFont>());
     v->addWidget(m_initialView, 1);
     m_text = new SubsTextEdit(this);
@@ -1120,9 +1389,20 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
         m_initialButtons->setVisible(on);
     });
     connect(m_text, &QPlainTextEdit::textChanged, this, [this] { commit("text"); });
-    for (auto *e : {m_text, m_original})
-        connect(e->document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
-            if (m_loading || removed == added) return; // a format, from the highlighter
+    for (auto *e : {m_text, m_original}) {
+        e->setUndoRedoEnabled(false); // the program's undo has every edit, also those of other lines
+        connect(e, &SubsTextEdit::textSizeStepped, this, [this](int n) {
+            setTextSize(std::round(QFontInfo(m_text->font()).pointSizeF()) + n);
+        });
+        connect(e->document(), &QTextDocument::contentsChange, this, [this, e](int pos, int removed, int added) {
+            if (m_loading) return;
+            if (const int drag = e->numberDrag()) { // a number dragged is one step from press to release
+                if (m_editKind != 4 || m_editPos != drag) ++m_undoStep;
+                m_editKind = 4;
+                m_editPos = drag;
+                return;
+            }
+            if (removed == added) return; // a format, from the highlighter
             const int kind = !removed ? 1 : !added ? 2 : 3;
             // typing on where the last edit ended, Delete or Backspace next to it, is the same step
             const bool on = kind == m_editKind && kind != 3 &&
@@ -1131,6 +1411,7 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
             m_editKind = kind;
             m_editPos = kind == 1 ? pos + added : pos;
         });
+    }
     m_textInfo = new QLabel(this);
     m_textInfo->setObjectName("textInfo"); // the text fields' menus show and hide it
     m_textInfo->setVisible(QSettings().value("edit/statusBar", true).toBool());
@@ -1152,9 +1433,18 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
             }
             splitAtCursor(at, e == m_original);
         });
-    connect(m_text, &SubsTextEdit::revertRequested, this, [this] { m_text->setText(m_initial); });
+    // Aegisub: these and the two that clear are for the active line, whatever is selected
+    connect(m_text, &SubsTextEdit::revertRequested, this,
+            [this] { editTags([this](TagLine &l) { l.text = m_initial; }, false); });
     // Aegisub's edit/insert_original: the text from before the edits, at the cursor
-    connect(m_text, &SubsTextEdit::insertOriginalRequested, this, [this] { m_text->insertPlainText(m_initial); });
+    connect(m_text, &SubsTextEdit::insertOriginalRequested, this, [this] {
+        editTags(
+            [this](TagLine &l) {
+                l.text.replace(l.from, l.to - l.from, m_initial);
+                l.from = l.to = l.from + int(m_initial.size());
+            },
+            false);
+    });
 
     // fields row (wraps into two rows when narrow)
     m_fields1 = new QWidget(this);
@@ -1167,16 +1457,21 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     }
     m_comment = new QCheckBox(tr("Comment"), this);
     m_comment->setToolTip(tr("Comments are not shown"));
-    auto spin = [this](const QString &tip, int min, int max) {
+    // the prefix tells the fields apart: side by side they are all 0
+    auto spin = [this](const QString &prefix, const QString &tip, int min, int max) {
         auto *s = new QSpinBox(this);
+        s->setPrefix(prefix);
         s->setRange(min, max);
         s->setToolTip(tip);
         s->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        s->setFixedWidth(fontMetrics().horizontalAdvance("00000") + 10);
+        s->setFixedWidth(fontMetrics().horizontalAdvance(prefix + "00000") + 10);
+        auto *drag = new NumberDrag(
+            s, [](const QMouseEvent *) { return true; }, [s](int n) { s->setValue(s->value() + n); });
+        s->findChild<QLineEdit *>()->installEventFilter(drag); // the field itself takes the mouse
         return s;
     };
     // the ranges Aegisub reads and takes; reload() widens the layer's to the line's
-    m_layer = spin(tr("Layer: higher layers are drawn on top"), 0, 99999);
+    m_layer = spin(tr("L. "), tr("Layer: higher layers are drawn on top"), 0, 99999);
     m_start = new TimeEdit(this);
     m_end = new TimeEdit(this);
     m_duration = new TimeEdit(this);
@@ -1192,9 +1487,9 @@ EditBox::EditBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     m_actor->setMinimumContentsLength(8);
     m_actor->setToolTip(tr("Actor"));
     m_actor->lineEdit()->setPlaceholderText(tr("Actor"));
-    m_ml = spin(tr("Left margin"), -9999, 99999);
-    m_mr = spin(tr("Right margin"), -9999, 99999);
-    m_mv = spin(tr("Vertical margin"), -9999, 99999);
+    m_ml = spin(tr("L "), tr("Left margin"), -9999, 99999);
+    m_mr = spin(tr("R "), tr("Right margin"), -9999, 99999);
+    m_mv = spin(tr("V "), tr("Vertical margin"), -9999, 99999);
     m_effect = new QComboBox(this);
     m_effect->setEditable(true);
     m_effect->setMinimumContentsLength(8);
@@ -1259,6 +1554,12 @@ void EditBox::resizeEvent(QResizeEvent *e) {
     if (narrow != m_fields2->isVisible()) wrapFields();
 }
 
+// the colour of a count over its limit follows the theme
+void EditBox::changeEvent(QEvent *e) {
+    QWidget::changeEvent(e);
+    if (e->type() == QEvent::PaletteChange && m_row >= 0) updateInfo(m_tab->s().row(size_t(m_row)));
+}
+
 void EditBox::rebuildTagButtons() {
     while (auto *it = m_userTags->takeAt(0)) {
         delete it->widget();
@@ -1279,13 +1580,32 @@ void EditBox::rebuildTagButtons() {
         connect(b, &QToolButton::clicked, this, [this, parts] {
             const QString tag = parts.value(1);
             const int mode = parts.value(2).toInt();
-            if (mode == 2) m_text->insertPlainText(tag);
-            else if (mode == 1) {
-                auto c = m_text->textCursor();
-                c.setPosition(m_text->text().startsWith('{') ? 1 : 0);
-                m_text->setTextCursor(c);
-                m_text->insertTag(tag);
-            } else m_text->insertTag(tag);
+            if (tag.isEmpty()) return;
+            if (mode == 2) {
+                // plain text goes to the same place of every line (Kainote), but not into its tags
+                editTags([&tag, at = -1](TagLine &l) mutable {
+                    if (at < 0) {
+                        at = l.from;
+                        l.text.remove(l.from, l.to - l.from);
+                    } else {
+                        l.from = std::min(at, int(l.text.size()));
+                        const auto [open, close] = blockAt(l.text, l.from);
+                        if (open >= 0 && open < l.from && l.from <= close) l.from = close + 1;
+                        // nor between the two halves of a \N or of a character
+                        if (l.from > 0 && l.from < l.text.size() &&
+                            ((l.text[l.from - 1] == '\\' && QString("Nnh").contains(l.text[l.from])) ||
+                             l.text[l.from].isLowSurrogate()))
+                            --l.from;
+                    }
+                    l.text.insert(l.from, tag);
+                    l.from = l.to = l.from + int(tag.size());
+                });
+            } else {
+                editTags([&tag, mode](TagLine &l) {
+                    if (mode == 1) l.from = l.to = 0;
+                    wrapTag(l, tag, tagBefore(l, tag));
+                });
+            }
         });
         m_userTags->addWidget(b);
     }
@@ -1318,82 +1638,154 @@ void EditBox::configureTagButton(int index, bool added) {
     rebuildTagButtons();
 }
 
-fsb::StyleData EditBox::lineStyle() const {
-    for (const auto &st : m_tab->s().styles())
-        if (fs::q(st.name) == m_style->currentText()) return st;
-    return {};
+std::vector<TagLine> EditBox::tagLines(bool everyLine) const {
+    std::vector<TagLine> lines;
+    auto &s = m_tab->s();
+    if (m_row < 0 || size_t(m_row) >= s.row_count()) return lines;
+    const auto missing = std::make_shared<const fsb::StyleData>();
+    QHash<QString, std::shared_ptr<const fsb::StyleData>> styles;
+    for (const auto &st : s.styles()) styles.insert(fs::q(st.name), std::make_shared<const fsb::StyleData>(st));
+    const auto sel = m_tab->selection();
+    everyLine = everyLine && sel.size() > 1;
+    const bool tl = everyLine && s.file_info().tl_mode;
+    const auto add = [&](size_t row) -> TagLine & {
+        const fsb::Row r = s.row(row);
+        // a line without its translation yet has the tags in the original, the text it shows
+        return lines.emplace_back(TagLine{row, fs::q(tl && !r.translated ? r.original : r.text), 0, 0,
+                                          styles.value(fs::q(r.style), missing)});
+    };
+    TagLine &active = add(size_t(m_row));
+    if (!tl || s.row(size_t(m_row)).translated) {
+        // the text box as it is; a line break pasted into it is a \N in the line
+        const QString shown = m_text->text();
+        const auto c = m_text->textCursor();
+        const auto at = [&shown](int pos) { return pos + int(shown.left(pos).count('\n')); };
+        active.from = at(c.selectionStart());
+        active.to = at(c.selectionEnd());
+        active.text = QString(shown).replace('\n', "\\N");
+    }
+    if (everyLine)
+        for (size_t row : sel)
+            if (row != size_t(m_row) && row < s.row_count()) add(row);
+    return lines;
 }
 
+void EditBox::setCursor(int from, int to) {
+    const int size = int(m_text->text().size());
+    auto c = m_text->textCursor();
+    c.setPosition(std::min(from, size));
+    c.setPosition(std::min(to, size), QTextCursor::KeepAnchor);
+    m_text->setTextCursor(c);
+}
+
+void EditBox::writeTagLines(const std::vector<TagLine> &lines) {
+    const TagLine &active = lines.front();
+    if (lines.size() == 1) {
+        m_loading = true; // the text and its cursor first, then one commit
+        m_text->setText(active.text);
+        setCursor(active.from, active.to);
+        m_loading = false;
+        m_lastEdit.start(); // the pause that parts typed edits does not part a colour's preview
+        return commit("text", false);
+    }
+    auto &s = m_tab->s();
+    std::vector<size_t> rows;
+    rust::Vec<rust::String> texts;
+    for (const TagLine &l : lines) {
+        rows.push_back(l.row);
+        texts.push_back(fs::rs(l.text));
+    }
+    s.set_rows_values(fs::slice(rows), "text", {texts.data(), texts.size()}, fs::Utf8(QString("edit:tags:%1").arg(m_undoStep)));
+    m_tab->changed(TabPanel::FromEditBox);
+    m_loading = true;
+    const fsb::Row now = s.row(size_t(m_row));
+    m_text->setText(fs::q(now.text));
+    m_original->setText(fs::q(now.original));
+    if (!s.file_info().tl_mode || now.translated) setCursor(active.from, active.to);
+    updateInfo(now);
+    m_loading = false;
+}
+
+void EditBox::editTags(const std::function<void(TagLine &)> &edit, bool everyLine) {
+    auto lines = tagLines(everyLine);
+    if (lines.empty()) return;
+    for (TagLine &l : lines) edit(l);
+    ++m_undoStep;
+    writeTagLines(lines);
+    ++m_undoStep;
+}
+
+// \b, \i, \u, \s: each line's state in effect (the style's unless a tag sets it) is flipped, at the
+// cursor or around the selection (Aegisub).
 void EditBox::toggleTag(const QString &name) {
-    const auto st = lineStyle();
-    m_text->toggleTag(name,
-                      name == "b" ? st.bold : name == "i" ? st.italic : name == "u" ? st.underline : st.strikeout);
+    editTags([&name](TagLine &l) {
+        const auto &st = *l.style;
+        const QString v = tagValue(l.text, "\\\\" + name + "(\\d+)(?![0-9a-zA-Z])", l.from);
+        const bool on = !v.isEmpty()  ? v != "0"
+                        : name == "b" ? st.bold
+                        : name == "i" ? st.italic
+                        : name == "u" ? st.underline
+                                      : st.strikeout;
+        wrapTag(l, "\\" + name + (on ? "0" : "1"), "\\" + name + (on ? "1" : "0"));
+    });
 }
 
 void EditBox::setColorTag(int which, bool sampler) {
-    // Aegisub: the dialog starts from the colour in effect at the cursor, the style's unless a tag sets it
-    const auto st = lineStyle();
-    const rust::String *colors[] = {&st.primary, &st.secondary, &st.outline_color, &st.back};
-    QColor start = st.name.empty() ? QColor(Qt::white) : assColor(fs::q(*colors[which - 1]));
-    const int pos = m_text->textCursor().position();
-    const QString color =
-        which == 1 ? QString(R"(\\1?c&H([0-9A-Fa-f]+))") : QString(R"(\\%1c&H([0-9A-Fa-f]+))").arg(which);
-    if (const QString c = m_text->tagValue(QRegularExpression(color), pos); !c.isEmpty()) {
-        const QColor o = assColor(c);
-        start.setRgb(o.red(), o.green(), o.blue(), start.alpha());
-    }
-    const QRegularExpression alpha(QString(R"(\\(?:%1a|alpha)&H([0-9A-Fa-f]+))").arg(which));
-    if (const QString a = m_text->tagValue(alpha, pos); !a.isEmpty())
-        start.setAlpha(255 - int(a.toUInt(nullptr, 16) & 0xff));
-    // Aegisub: the line shows the colour as it is picked, in an undo step of its own that Cancel undoes
-    const QString before = m_text->toPlainText();
-    const int at = m_text->textCursor().position();
-    const auto place = [this, at] {
-        auto c = m_text->textCursor();
-        c.setPosition(std::min(at, int(m_text->toPlainText().size())));
-        m_text->setTextCursor(c);
-    };
-    const auto restore = [this, &before, place] {
-        m_text->setPlainText(before);
-        place();
-    };
+    // Aegisub: the dialog starts from the colour in effect at the cursor
+    const auto before = tagLines();
+    if (before.empty()) return;
+    std::vector<QColor> own;
+    for (const TagLine &l : before) own.push_back(lineColor(l, which));
+    // Aegisub: the lines show the colour as it is picked, in an undo step of its own that Cancel undoes
     ++m_undoStep;
     bool previewed = false;
-    // a preview that left the line as it was made no undo step: Cancel has none of its own to undo
+    // a preview that left the lines as they were made no undo step: Cancel has none of its own to undo
     const auto unchanged = m_tab->s().generation();
     const auto live = [&](const QColor &col) {
-        {
-            const QSignalBlocker quiet(m_text); // the colour and its alpha as one change
-            restore();
-            m_text->insertTag(QString::asprintf("\\%dc&H%02X%02X%02X&", which, col.blue(), col.green(), col.red()));
-            if (col.alpha() != start.alpha())
-                m_text->insertTag(QString::asprintf("\\%da&H%02X&", which, 255 - col.alpha()));
+        auto lines = before;
+        for (size_t k = 0; k < lines.size(); ++k) {
+            lines[k].to = lines[k].from;
+            insertTag(lines[k], colorTag(which, col) + (col.alpha() != own[k].alpha() ? alphaTag(which, col) : QString()));
         }
         previewed = true;
-        emit m_text->textChanged();
+        writeTagLines(lines);
     };
-    const QColor c = sampler ? ColorPicker::sample(this, start, live) : ColorPicker::get(this, start, true, live);
+    const QColor c =
+        sampler ? ColorPicker::sample(this, own.front(), live) : ColorPicker::get(this, own.front(), true, live);
     if (!c.isValid() && previewed && m_tab->s().generation() != unchanged) {
         m_tab->undo();
-        // a preview longer than the 30 s of a typing step spans two of them: the text goes back anyway
-        if (m_text->toPlainText() != before) restore();
-        place();
+        // a file saved during the preview parts it into two steps: the text goes back anyway
+        if (const auto now = tagLines(); !now.empty() && now.front().text != before.front().text) writeTagLines(before);
+        setCursor(before.front().from, before.front().to);
     }
     ++m_undoStep;
 }
 
+void EditBox::setTextSize(double points) {
+    QFont f = m_text->font();
+    f.setPointSizeF(std::clamp(points, 7.0, 70.0)); // Kainote's limits
+    QSettings().setValue("edit/font", f);
+    for (auto *box : window()->findChildren<EditBox *>())
+        for (auto *e : {static_cast<QPlainTextEdit *>(box->m_text), static_cast<QPlainTextEdit *>(box->m_original),
+                        box->m_initialView})
+            e->setFont(f);
+}
+
+// -1: no line, and nothing left of the one before; the next reload() starts anew.
 void EditBox::load(int row) {
-    const bool moved = row != m_row;
     m_row = row;
-    reload();
-    if (moved) {
-        m_initial = m_row >= 0 ? fs::q(m_tab->s().row(size_t(m_row)).text) : QString();
-        if (m_showInitial->isChecked()) m_initialView->setPlainText(m_initial);
-    }
+    if (row >= 0) return reload();
+    m_rowId.reset();
+    m_initial.clear();
+    m_loading = true;
+    m_initialView->clear();
+    m_text->setText({});
+    m_original->setText({});
+    m_loading = false;
 }
 
 void EditBox::updateTextInfo() {
-    const QString t = m_text->toPlainText();
+    const QString t = m_text->text();
     const auto c = m_text->textCursor();
     const int pos = c.position();
     const QString before = t.left(pos);
@@ -1415,15 +1807,25 @@ void EditBox::reload() {
         m_row = s.row_count() ? 0 : -1;
         if (m_row < 0) return;
     }
+    // before m_loading: the change of mode reloads all by itself
+    if (m_framesMode && !m_tab->video()->hasTimes()) return m_timeRadio->setChecked(true);
     m_loading = true;
     m_initialTimes.clear();
     const fsb::Row r = s.row(size_t(m_row));
+    // by the line's id, as Aegisub: after a deletion another line has the same number
+    const size_t row = size_t(m_row);
+    if (const auto ids = s.row_ids({&row, 1}); !ids.empty() && m_rowId != ids[0]) {
+        m_rowId = ids[0];
+        m_initial = fs::q(r.text);
+        if (m_showInitial->isChecked()) m_initialView->setPlainText(m_initial);
+    }
     const auto info = s.file_info();
     const QString fmt = fs::q(info.format);
     const bool ass = fmt == "ASS" || fmt == "SSA";
     m_tlMode->setEnabled(ass);
     m_tlMode->setChecked(info.tl_mode);
     m_tlBox->setVisible(info.tl_mode);
+    m_text->setPlaceholderText(info.tl_mode ? tr("Translation") : QString());
     // Aegisub: a comment whose effect starts with "template" is the karaoke templater's code
     const bool tpl = r.comment && fs::q(r.effect).startsWith("template", Qt::CaseInsensitive);
     m_text->setTemplateLine(tpl);
@@ -1434,11 +1836,10 @@ void EditBox::reload() {
     m_comment->setChecked(r.comment);
     m_layer->setRange(std::min(0, r.layer), std::max(99999, r.layer));
     m_layer->setValue(r.layer);
-    if (m_framesMode && !m_tab->video()->hasVideo()) m_timeRadio->setChecked(true);
     showTimes(r, {});
     // style list
     m_style->clear();
-    for (const auto &st : s.styles()) m_style->addItem(fs::q(st.name));
+    for (const auto &st : s.styles()) m_style->addItem(fs::q(st.name), st.alignment);
     m_style->setCurrentIndex(m_style->findText(fs::q(r.style))); // none for a style the script lacks (Aegisub)
     const auto &ci = m_tab->grid()->columnInfo();
     auto fill = [](QComboBox *c, const rust::Vec<rust::String> &items, const QString &cur) {
@@ -1458,23 +1859,29 @@ void EditBox::reload() {
                                                        m_layer, m_an})
         w->setEnabled(ass);
     updateInfo(r);
+    updateTextInfo();
     m_loading = false;
 }
 
 void EditBox::updateInfo(const fsb::Row &r) {
     // a style sheet set again, even the same one, polishes the label anew: only when it changes
     // (this runs for every key typed)
-    const auto show = [](QLabel *label, const QString &text, bool over) {
+    const QString red = "color: " + theme::warningText().name();
+    const auto show = [&red](QLabel *label, const QString &text, bool over) {
         if (label->text() != text) label->setText(text);
-        if (const QString style = over ? "color: #e05050" : ""; label->styleSheet() != style) label->setStyleSheet(style);
+        if (const QString style = over ? red : QString(); label->styleSheet() != style) label->setStyleSheet(style);
     };
     show(m_lineLabel, tr("Line: %1").arg(m_row + 1), false);
     show(m_wrapsLabel, tr("Wraps: %1").arg(fs::q(r.wraps)), limits::wrapsOver(fs::q(r.wraps)));
     const int cps = int(r.cps + 0.5);
     show(m_cpsLabel, tr("Characters per second: %1<=%2").arg(cps).arg(limits::cps()), cps > limits::cps());
+    // Kainote's: the list shows where the line is, by its tag or else its style
+    const int tag = tagAlignment(fs::q(r.text.empty() ? r.original : r.text));
+    const int an = tag ? tag : m_style->currentData().toInt();
+    m_an->setCurrentIndex(an >= 1 && an <= 9 ? an - 1 : 1);
 }
 
-void EditBox::commit(const char *field) {
+void EditBox::commit(const char *field, bool everyLine) {
     if (m_loading || m_row < 0) return;
     auto &s = m_tab->s();
     fsb::Row r = s.row(size_t(m_row));
@@ -1526,16 +1933,17 @@ void EditBox::commit(const char *field) {
     // Aegisub's SetSelectedRows: the change goes to every selected line, in the same undo step
     const auto sel = m_tab->selection();
     const bool tl = s.file_info().tl_mode;
-    if (sel.size() > 1 && f != "original" && f != "doubtful" && !(tl && f == "text")) {
+    if (everyLine && sel.size() > 1 && f != "original" && f != "doubtful" && !(tl && f == "text")) {
         std::vector<size_t> rows;
         rust::Vec<rust::String> values;
-        for (size_t row : sel) {
-            if (row == size_t(m_row) || row >= s.row_count()) continue;
-            rows.push_back(row);
+        for (size_t row : sel)
+            if (row != size_t(m_row) && row < s.row_count()) rows.push_back(row);
+        const auto spans = timeField ? s.spans_of(fs::slice(rows)) : rust::Vec<fsb::RowSpan>();
+        for (size_t k = 0; k < rows.size(); ++k) {
             if (timeField) {
-                fsb::Row o = s.row(row);
-                retime(row, o.start, o.end);
-                values.push_back(fs::rs(QString("%1,%2").arg(o.start).arg(o.end)));
+                std::int64_t from = spans[k].start, to = spans[k].end;
+                retime(rows[k], from, to);
+                values.push_back(fs::rs(QString("%1,%2").arg(from).arg(to)));
             } else {
                 const QString value = f == "comment" ? QString::number(int(r.comment))
                                       : f == "layer" ? QString::number(r.layer)
@@ -1564,8 +1972,8 @@ void EditBox::commit(const char *field) {
 // Frames as Aegisub shows them: the first and the last frame the line is on, and their count.
 void EditBox::showTimes(const fsb::Row &r, const QString &skip) {
     auto *v = m_tab->video();
-    const qint64 first = v->hasVideo() ? v->frameAtStart(r.start) : 0;
-    const qint64 last = v->hasVideo() ? v->frameAtEnd(r.end) : 0;
+    const qint64 first = v->hasTimes() ? v->frameAtStart(r.start) : 0;
+    const qint64 last = v->hasTimes() ? v->frameAtEnd(r.end) : 0;
     if (skip != "start") m_start->setMs(r.start, first);
     if (skip != "end") m_end->setMs(r.end, last);
     if (skip != "duration") m_duration->setMs(r.end - r.start, last - first + 1);
@@ -1588,13 +1996,13 @@ std::pair<int, int> EditBox::textSelection(bool original) const {
 
 void EditBox::scriptCursor(int64_t &cursor, int64_t &start, int64_t &end) const {
     const QTextCursor c = m_text->textCursor();
-    const QString t = m_text->toPlainText();
+    const QString t = m_text->text();
     auto bytes = [&t](int pos) { return int64_t(t.left(pos).toUtf8().size()) + 1; };
     std::tie(cursor, start, end) = std::tuple(bytes(c.position()), bytes(c.selectionStart()), bytes(c.selectionEnd()));
 }
 
 void EditBox::setScriptCursor(int64_t cursor, int64_t start, int64_t end) {
-    const QByteArray u = m_text->toPlainText().toUtf8();
+    const QByteArray u = m_text->text().toUtf8();
     auto pos = [&u](int64_t b) { return int(QString::fromUtf8(u.left(qsizetype(std::clamp<int64_t>(b - 1, 0, u.size())))).size()); };
     const int caret = pos(cursor), a = pos(start), b = pos(end);
     QTextCursor c(m_text->document());
@@ -1628,6 +2036,7 @@ void EditBox::splitAtCursor(qint64 atMs, bool original) {
 static const PanelKey kEditKeys[] = {
     {"editNextLine", QT_TRANSLATE_NOOP("EditBox", "Go to the next line"), "Return"},
     {"editLineBreak", QT_TRANSLATE_NOOP("EditBox", "Insert a line break"), "Shift+Return"},
+    {"editTextSizeReset", QT_TRANSLATE_NOOP("EditBox", "Reset the text size"), "Ctrl+0"},
     {"editHardSpace", QT_TRANSLATE_NOOP("EditBox", "Insert a hard space"), "Ctrl+Shift+Space"},
     {"editBold", QT_TRANSLATE_NOOP("EditBox", "Bold"), "Ctrl+B"},
     {"editItalic", QT_TRANSLATE_NOOP("EditBox", "Italic"), "Ctrl+I"},
@@ -1700,6 +2109,7 @@ void EditBox::runCommand(const QString &id, SubsTextEdit *e) {
         c.insertText(QSettings().value("edit/softBreak", false).toBool() ? "\\n" : "\\N"); // Aegisub's Soft Line Break
         e->setTextCursor(c);
     } else if (id == "editHardSpace") e->insertPlainText("\\h");
+    else if (id == "editTextSizeReset") setTextSize(QApplication::font().pointSizeF());
     else if (id == "editBold") toggleTag("b");
     else if (id == "editItalic") toggleTag("i");
     else if (id == "editUnderline") toggleTag("u");
@@ -1745,9 +2155,9 @@ void EditBox::runCommand(const QString &id, SubsTextEdit *e) {
         if (k < m_userTags->count() - 1)
             if (auto *b = qobject_cast<QAbstractButton *>(m_userTags->itemAt(k)->widget())) b->click();
     } else if (id == "editClear") {
-        m_text->setText({});
+        editTags([](TagLine &l) { l.text.clear(); }, false);
     } else if (id == "editClearText") {
-        m_text->setText(fs::q(fsb::without_plain_text(fs::Utf8(m_text->text()))));
+        editTags([](TagLine &l) { l.text = fs::q(fsb::without_plain_text(fs::Utf8(l.text))); }, false);
     } else if (id == "editCommit") {
         // the text is applied as it is typed: what follows is an undo step of its own, and the
         // audio's selection goes to the line

@@ -495,6 +495,23 @@ fn relative(path: &Path, base: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// The network share a path is on, "//host/share" in lower case; None for a local path. Looking
+/// there at all makes Windows connect to the host and sign in to it. A device path (`\\?\…`,
+/// `\??\…`) can lead to a share by many spellings, so each one is a place of its own.
+/// (`TabPanel::share` is the same for the media files.)
+fn share(path: &Path) -> Option<String> {
+    let p = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    if p.starts_with("/??/") {
+        return Some(p);
+    }
+    let mut parts = p.strip_prefix("//")?.split('/').filter(|s| !s.is_empty());
+    let host = parts.next().unwrap_or_default();
+    if matches!(host, "?" | "." | "") {
+        return Some(p);
+    }
+    Some(format!("//{host}/{}", parts.next().unwrap_or_default()))
+}
+
 /// Aegisub's global and local scripts: the autoloaded ones serve every file, any other one the
 /// files that list it in their "Automation Scripts" (one Aegisub window each); a file sees only
 /// those, and a script no open file lists any more is unloaded (`keep_scripts`).
@@ -751,6 +768,28 @@ impl Automation {
         Some((base, path))
     }
 
+    /// Whether `path`, which the file names, is on a network share nobody agreed to reach: not
+    /// the file's own or the program's, and no script loaded comes from there. The file system
+    /// is not asked about such a one.
+    fn unreached(&self, session: &Session, path: &Path) -> bool {
+        let Some(at) = share(path) else {
+            return false;
+        };
+        let known = |p: &Path| share(p).is_some_and(|s| s == at);
+        !(session.path.as_deref().is_some_and(known)
+            || known(&self.env.paths.data)
+            || self.scripts.iter().any(|s| known(&s.path)))
+    }
+
+    /// `canonical` for a path the file names.
+    fn settled(&self, session: &Session, path: &Path) -> PathBuf {
+        if self.unreached(session, path) {
+            path.to_path_buf()
+        } else {
+            canonical(path)
+        }
+    }
+
     fn local_tokens(session: &Session) -> Vec<String> {
         (session.project_value("Automation Scripts").split('|'))
             .map(str::trim)
@@ -763,7 +802,7 @@ impl Automation {
     fn listed(&self, session: &Session) -> HashSet<PathBuf> {
         (Self::local_tokens(session).iter())
             .filter_map(|t| self.local_path(session, t))
-            .map(|(_, p)| canonical(&p))
+            .map(|(_, p)| self.settled(session, &p))
             .collect()
     }
 
@@ -806,7 +845,7 @@ impl Automation {
                         ..Default::default()
                     });
                 };
-                let c = canonical(&path);
+                let c = self.settled(session, &path);
                 if self.scripts.iter().any(|s| s.path == c) {
                     return None;
                 }
@@ -814,7 +853,8 @@ impl Automation {
                     token,
                     path: path.to_string_lossy().into_owned(),
                     base: base.to_string_lossy().into_owned(),
-                    exists: path.is_file(),
+                    // one on a share not reached yet is looked for once the user trusts it
+                    exists: self.unreached(session, &path) || path.is_file(),
                 })
             })
             .collect()
@@ -826,7 +866,7 @@ impl Automation {
         let script = canonical(Path::new(path));
         let mut list = Self::local_tokens(session);
         let listed = |t: &String| {
-            (self.local_path(session, t)).is_some_and(|(_, p)| canonical(&p) == script)
+            (self.local_path(session, t)).is_some_and(|(_, p)| self.settled(session, &p) == script)
         };
         if list.iter().any(listed) {
             return;
@@ -857,7 +897,8 @@ impl Automation {
         let list = Self::local_tokens(session);
         let kept: Vec<&str> = (list.iter())
             .filter(|t| {
-                !(self.local_path(session, t)).is_some_and(|(_, p)| canonical(&p) == script)
+                !(self.local_path(session, t))
+                    .is_some_and(|(_, p)| self.settled(session, &p) == script)
             })
             .map(String::as_str)
             .collect();
@@ -1109,6 +1150,7 @@ impl Automation {
         let ctx = Self::live_context(session, editor, act);
         let doc = &session.ed.doc;
         let shown = self.shown(session);
+        let mut on = fs_automation::ReadOnly::of(doc);
         self.macros
             .iter()
             .map(|&(s, m)| {
@@ -1116,8 +1158,8 @@ impl Automation {
                 if !shown[s] {
                     return MacroState::default();
                 }
-                let (enabled, help) = script.validate_macro(m, doc, &sel, act, &ctx);
-                let checked = script.macro_is_active(m, doc, &sel, act, &ctx);
+                let (enabled, help) = script.validate_macro(m, &mut on, &sel, act, &ctx);
+                let checked = script.macro_is_active(m, &mut on, &sel, act, &ctx);
                 MacroState {
                     visible: true,
                     enabled,
@@ -1575,6 +1617,57 @@ end)"#,
         assert!(!s.project_value("Automation Scripts").contains("n.lua"));
         assert!(!s.file_info().modified);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_share_of_a_path() {
+        let s = |p: &str| share(Path::new(p));
+        for local in [r"C:\subs\a.lua", "a.lua", "../a.lua", "/home/a.lua", ""] {
+            assert_eq!(s(local), None, "{local}");
+        }
+        let there = Some("//host/share".to_owned());
+        for p in [
+            r"\\Host\Share\a.lua",
+            "//host/share/b/../a.lua",
+            r"\/host\share",
+            r"\\\host\share\a.lua",
+        ] {
+            assert_eq!(s(p), there, "{p}");
+        }
+        assert_ne!(s(r"\\host\other\a.lua"), there);
+        for p in [
+            r"\\?\UNC\host\share\a.lua",
+            r"\\.\UNC\host\share\a.lua",
+            r"\??\UNC\host\share\a.lua",
+        ] {
+            assert!(s(p).is_some() && s(p) != there, "{p}");
+        }
+    }
+
+    /// A script the file names on another computer: listed for the trust prompt as it stands,
+    /// without looking whether it is there.
+    #[test]
+    fn a_share_the_file_names_is_not_reached() {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../fs-automation");
+        let mut a = Automation::new(data, "no-such-user-dir");
+        let mut s = Session::default();
+        // a host of the range kept for examples: looked up, neither would exist
+        s.set_project_value(
+            "Automation Scripts",
+            "///192.0.2.1/share/x.lua|~//192.0.2.1/share/y.lua|~nowhere.lua",
+        );
+        let exists: Vec<bool> = a.local_scripts(&s).iter().map(|l| l.exists).collect();
+        assert_eq!(exists, [true, true, false]);
+        assert!(a.listed_scripts(&s).iter().any(|p| p.ends_with("x.lua")));
+        let there = Path::new("//192.0.2.1/share/x.lua");
+        assert!(a.unreached(&s, there));
+        // agreed to: a script loaded from the share, or the file itself on it
+        s.path = Some(PathBuf::from(r"\\192.0.2.1\share\ep.ass"));
+        assert!(!a.unreached(&s, there));
+        assert!(a.unreached(&s, Path::new("//192.0.2.1/other/x.lua")));
+        s.path = None;
+        a.env.paths.data = PathBuf::from("//192.0.2.1/share");
+        assert!(!a.unreached(&s, there));
     }
 
     /// Autoload loads its files side by side and lists them in file name order.

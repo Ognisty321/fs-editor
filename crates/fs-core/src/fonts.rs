@@ -110,6 +110,8 @@ pub fn locate(
     db: &fontdb::Database,
     used: &BTreeMap<FontUse, BTreeSet<char>>,
 ) -> Vec<(FontUse, Option<Located>)> {
+    // the names in the files, read once for all the faces the family names do not find
+    let mut names = None;
     used.iter()
         .map(|(f, chars)| {
             let q = fontdb::Query {
@@ -122,7 +124,10 @@ pub fn locate(
                 },
                 ..Default::default()
             };
-            let found = db.query(&q).or_else(|| by_gdi_name(db, f)).and_then(|id| {
+            let id = db
+                .query(&q)
+                .or_else(|| by_gdi_name(db, names.get_or_insert_with(|| gdi_names(db)), f));
+            let found = id.and_then(|id| {
                 let face = db.face(id)?;
                 let fontdb::Source::File(path) = &face.source else {
                     return None;
@@ -154,25 +159,44 @@ pub fn locate(
         .collect()
 }
 
-/// libass (like GDI) also matches the legacy family (name ID 1), the full
-/// name (4) and the PostScript name (6); fontdb indexes only the typographic
-/// family, so "Signika SemiBold" would be missed. Closest weight wins.
+/// The faces by the names libass (like GDI) also matches: the legacy family (name ID 1), the full
+/// name (4) and the PostScript name (6), in ASCII lower case; fontdb indexes only the typographic
+/// family, so "Signika SemiBold" would be missed.
 #[cfg(feature = "fontdb")]
-fn by_gdi_name(db: &fontdb::Database, f: &FontUse) -> Option<fontdb::ID> {
+type GdiNames = std::collections::HashMap<String, Vec<fontdb::ID>>;
+
+#[cfg(feature = "fontdb")]
+fn gdi_names(db: &fontdb::Database) -> GdiNames {
     use ttf_parser::name_id::{FAMILY, FULL_NAME, POST_SCRIPT_NAME};
-    db.faces()
-        .filter(|face| {
-            db.with_face_data(face.id, |data, i| {
-                ttf_parser::Face::parse(data, i).is_ok_and(|ff| {
-                    ff.names().into_iter().any(|n| {
-                        matches!(n.name_id, FAMILY | FULL_NAME | POST_SCRIPT_NAME)
-                            && n.to_string()
-                                .is_some_and(|s| s.eq_ignore_ascii_case(&f.family))
-                    })
-                })
-            })
-            .unwrap_or(false)
-        })
+    let mut names = GdiNames::new();
+    for face in db.faces() {
+        db.with_face_data(face.id, |data, i| {
+            let Ok(ff) = ttf_parser::Face::parse(data, i) else {
+                return;
+            };
+            for n in ff.names() {
+                if matches!(n.name_id, FAMILY | FULL_NAME | POST_SCRIPT_NAME)
+                    && let Some(s) = n.to_string()
+                {
+                    let ids = names.entry(s.to_ascii_lowercase()).or_default();
+                    // the same name in another language follows its first
+                    if ids.last() != Some(&face.id) {
+                        ids.push(face.id);
+                    }
+                }
+            }
+        });
+    }
+    names
+}
+
+/// The face of one of its [`gdi_names`] with the closest weight.
+#[cfg(feature = "fontdb")]
+fn by_gdi_name(db: &fontdb::Database, names: &GdiNames, f: &FontUse) -> Option<fontdb::ID> {
+    names
+        .get(&f.family.to_ascii_lowercase())?
+        .iter()
+        .filter_map(|&id| db.face(id))
         .min_by_key(|face| {
             let italic_miss = f.italic != (face.style != fontdb::Style::Normal);
             (italic_miss, (face.weight.0 as i32 - f.weight as i32).abs())

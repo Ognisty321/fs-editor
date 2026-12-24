@@ -20,6 +20,8 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QLabel>
@@ -138,8 +140,8 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
             error(QString::fromUtf8(e.what()));
         }
     });
-    add("fontCollector", tr("Fonts collector"), {}, subs, [=, this] { FontCollectorDialog(tab()).exec(); });
-    add("resample", tr("Resample subtitles"), {}, subs, [=] { ResampleDialog(tab()).exec(); });
+    add("fontCollector", tr("Fonts collector..."), {}, subs, [=, this] { FontCollectorDialog(tab()).exec(); });
+    add("resample", tr("Resample subtitles..."), {}, subs, [=] { ResampleDialog(tab()).exec(); });
     // Aegisub time/snap/scene: selected lines span the keyframes around the video frame
     add("snapScene", tr("Snap to scene"), {}, subs, [=] {
         auto *t = tab();
@@ -171,12 +173,15 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
         t->s().shift(spec, {tc.data(), tc.size()});
         t->changed();
     });
-    add("attachments", tr("Attachments..."), {}, subs, [=, this] { AttachmentsDialog(this, tab()).exec(); });
-    add("kanjiTimer", tr("Kanji timer..."), {}, subs, [=, this] {
+    add("attachments", tr("Attachments"), {}, subs, [=, this] { AttachmentsDialog(this, tab()).exec(); });
+    add("kanjiTimer", tr("Kanji timer"), {}, subs, [=, this] {
         if (tab()->s().row_count()) (new KanjiTimerDialog(this, tab()))->show();
     });
-    add("stylingAssistant", tr("Styling assistant..."), {}, subs, [=, this] {
-        if (auto *d = findChild<StylingAssistant *>()) return d->raise(), d->activateWindow();
+    add("stylingAssistant", tr("Styling assistant"), {}, subs, [=, this] {
+        if (auto *open = findChild<StylingAssistant *>()) {
+            if (open->tab() == tab()) return open->raise(), open->activateWindow();
+            open->close(); // another tab's
+        }
         if (tab()->s().row_count()) (new StylingAssistant(this, tab()))->show();
     });
     addPanelKeys(subMenu(subs, tr("Styling assistant keys")), StylingAssistant::keys(), "StylingAssistant",
@@ -184,8 +189,11 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
                   if (auto *d = findChild<StylingAssistant *>()) d->runCommand(id);
               });
     // Aegisub's tool/translation_assistant, one at a time; its keys run in it while it is open
-    add("translationAssistant", tr("Translation assistant..."), {}, subs, [=, this] {
-        if (auto *d = findChild<TranslationAssistant *>()) return d->raise(), d->activateWindow();
+    add("translationAssistant", tr("Translation assistant"), {}, subs, [=, this] {
+        if (auto *open = findChild<TranslationAssistant *>()) {
+            if (open->tab() == tab()) return open->raise(), open->activateWindow();
+            open->close(); // another tab's
+        }
         auto *d = new TranslationAssistant(this, tab());
         if (d->start()) d->show();
     });
@@ -193,9 +201,31 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
               [=, this](const char *id) {
                   if (auto *d = findChild<TranslationAssistant *>()) d->runCommand(id);
               });
+    // Kainote's pasting of a translation: the texts of a subtitle or text file onto the lines from
+    // the first one, in order; the lines it has more of get added
+    add("pasteTranslationFile", tr("Paste translation from file..."), {}, subs, [=, this] {
+        const QString format = fs::q(tab()->s().file_info().format);
+        if (format != "ASS" && format != "SSA") return status(tr("Only ASS subtitles can hold a translation"));
+        const QString path = QFileDialog::getOpenFileName(this, tr("Paste translation from file"),
+                                                          QFileInfo(tab()->path()).absolutePath(), kSubsFilter);
+        if (path.isEmpty()) return;
+        auto from = fsb::new_session();
+        try {
+            from->open_as(fs::Utf8(path), fs::Utf8(QString()), fs::Utf8(QString()), fs::Utf8(QString()), false);
+        } catch (const rust::Error &e) {
+            return error(QString::fromUtf8(e.what()));
+        }
+        QStringList lines;
+        for (size_t r = 0; r < from->row_count(); ++r)
+            if (const fsb::Row row = from->row(r); !row.comment) lines << fs::q(row.text);
+        const size_t n = lines.isEmpty() ? 0 : tab()->s().paste_translation(0, fs::Utf8(lines.join('\n')));
+        if (n) tab()->changed();
+        updateActions();
+        status(tr("Pasted %1 lines").arg(n));
+    });
     // Kainote's window for lining a pasted translation up with the timed original; non-modal,
     // it acts on the grid selection
-    add("translationMatching", tr("Translation matching..."), {}, subs, [this] {
+    add("translationMatching", tr("Translation matching"), {}, subs, [this] {
         if (auto *open = findChild<QDialog *>("translationMatching")) return open->activateWindow();
         auto *d = new QDialog(this);
         d->setObjectName("translationMatching");
@@ -225,7 +255,7 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
                 auto *t = current();
                 const auto sel = t->selection();
                 if (sel.empty() || !t->s().file_info().tl_mode) return;
-                t->s().tl_shift(sel.front(), sel.size(), op);
+                t->s().tl_shift_rows(fs::slice(sel), op);
                 t->changed();
             });
         }
@@ -237,7 +267,7 @@ void MainWindow::buildSubtitlesMenu(Menus &menus) {
         g->addWidget(note, 4, 0, 1, 2);
         d->show();
     });
-    add("spellChecker", tr("Spell checker..."), {}, subs, [=, this] {
+    add("spellChecker", tr("Spell checker"), {}, subs, [=, this] {
         // one, as Aegisub's: another would go through the same words beside it
         if (auto *open = findChild<SpellCheckDialog *>()) {
             if (open->tab() == tab()) return open->raise(), open->activateWindow();

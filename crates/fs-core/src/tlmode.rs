@@ -12,6 +12,7 @@
 
 use crate::ass::Document;
 use crate::model::{Event, Style};
+use crate::time::Time;
 
 pub const DEFAULT_TL_STYLE: &str = "TLmode";
 pub const DOUBTFUL_MARK: &str = "\u{0C}D";
@@ -278,15 +279,38 @@ pub fn translation_only(doc: &Document) -> Document {
 }
 
 /// Paste a list of translated lines into consecutive rows starting at
-/// `first_row` (Kainote "Paste translation text"). Returns rows filled.
+/// `first_row` (Kainote "Paste translation text"), turning translation mode on. Lines past the
+/// last row get rows of their own with no original and times of 0, to be lined up by [`shift`].
+/// Returns rows filled.
 pub fn paste_translation(doc: &mut Document, first_row: usize, lines: &[&str]) -> usize {
-    let rs = rows(doc);
-    let n = lines.len().min(rs.len().saturating_sub(first_row));
-    if n > 0 {
-        set_translations(doc, &rs[first_row..first_row + n], &lines[..n]);
-        doc.set_info("TLMode Showtl", "Yes");
+    let room = rows(doc).len().saturating_sub(first_row);
+    // blank lines at the text's end are no reason for more rows
+    let mut len = lines.len();
+    while len > room && lines[len - 1].trim().is_empty() {
+        len -= 1;
     }
-    n
+    let lines = &lines[..len];
+    if lines.is_empty() {
+        return 0;
+    }
+    enable(doc);
+    let rs = rows(doc);
+    let first_row = first_row.min(rs.len());
+    let n = lines.len().min(rs.len() - first_row);
+    set_translations(doc, &rs[first_row..first_row + n], &lines[..n]);
+    if n < lines.len() {
+        let tl = tl_style(doc).unwrap_or_else(|| DEFAULT_TL_STYLE.into());
+        let style = (doc.styles().map(|s| s.name.as_str()))
+            .find(|s| *s != tl)
+            .unwrap_or("Default")
+            .to_string();
+        for text in &lines[n..] {
+            doc.push_event(Event::dialogue(Time(0), Time(0), &tl, ""));
+            doc.push_event(Event::dialogue(Time(0), Time(0), &style, text));
+        }
+    }
+    doc.set_info("TLMode Showtl", "Yes");
+    lines.len()
 }
 
 /// Kainote's translation matching window: line the pasted translation up with
@@ -305,6 +329,17 @@ pub enum Shift {
     InsertOriginal,
     /// Join the following original into the first row; the translation stays.
     JoinOriginal,
+}
+
+/// [`shift`] of each run of neighbouring rows in `selected` (row numbers, in any order), the
+/// last run first so the numbers of the others still hold; rows between them are left alone.
+pub fn shift_rows(doc: &mut Document, selected: &[usize], op: Shift) {
+    let mut sel = selected.to_vec();
+    sel.sort_unstable();
+    sel.dedup();
+    for run in sel.chunk_by(|a, b| a + 1 == *b).rev() {
+        shift(doc, run[0], run.len(), op);
+    }
 }
 
 /// Apply `op` to the `count` rows from `first`; a join of one row takes the
@@ -479,7 +514,6 @@ pub fn join_actor(prefixes: &[&str], actor: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::Time;
 
     fn doc() -> Document {
         Document::parse(
@@ -533,13 +567,44 @@ mod tests {
         assert_eq!(translation_text(&d, rs[0]), "Cześć");
         assert_eq!(translation_text(&d, rs[1]), "Świecie");
         assert_eq!(d.event(rs[1].main()).unwrap().start, Time(1000));
-        // an untranslated row before a translated one; lines past the end are left over
+        // an untranslated row before a translated one
         let mut d = doc();
         enable(&mut d);
         assert_eq!(paste_translation(&mut d, 1, &["b"]), 1);
-        assert_eq!(paste_translation(&mut d, 0, &["x", "y", "z"]), 2);
+        assert_eq!(paste_translation(&mut d, 0, &["x", "y"]), 2);
         assert_eq!(view(&d), pairs(&[("Hello", "x"), ("World", "y")]));
         assert_eq!(d.event_count(), 4);
+    }
+
+    #[test]
+    fn paste_turns_the_mode_on_and_adds_the_lines_left_over() {
+        let mut d = doc();
+        assert_eq!(paste_translation(&mut d, 0, &["", " "]), 2);
+        let mut d = doc();
+        assert_eq!(paste_translation(&mut d, 5, &[""]), 0);
+        assert!(!is_tl_mode(&d));
+        assert_eq!(
+            paste_translation(&mut d, 1, &["x", "y", "", "z", "", " "]),
+            4
+        );
+        assert!(is_tl_mode(&d));
+        // as read back from the file
+        let d = Document::parse(&d.to_ass_string());
+        assert_eq!(
+            view(&d),
+            pairs(&[
+                ("Hello", ""),
+                ("World", "x"),
+                ("", "y"),
+                ("", ""),
+                ("", "z")
+            ])
+        );
+        let added = d.event(rows(&d)[2].main()).unwrap();
+        assert_eq!(
+            (added.style.as_str(), added.start, added.end),
+            ("Default", Time(0), Time(0))
+        );
     }
 
     fn view(d: &Document) -> Vec<(String, String)> {
@@ -566,6 +631,53 @@ mod tests {
         set_doubtful(&mut d, b, true);
         shift(&mut d, first, count, op);
         d
+    }
+
+    #[test]
+    fn shift_of_a_selection_with_gaps() {
+        let of = |op| {
+            let mut d = shifted(Shift::DeleteTranslation, 9, 1);
+            shift_rows(&mut d, &[2, 0, 2], op);
+            view(&d)
+        };
+        assert_eq!(
+            of(Shift::DeleteTranslation),
+            pairs(&[("A", "b"), ("B", "d"), ("C", ""), ("D", "")])
+        );
+        assert_eq!(
+            of(Shift::DeleteOriginal),
+            pairs(&[("B", "a"), ("D", "b"), ("", "c"), ("", "d")])
+        );
+        assert_eq!(
+            of(Shift::InsertTranslation),
+            pairs(&[
+                ("A", ""),
+                ("B", "a"),
+                ("C", "b"),
+                ("D", ""),
+                ("", "c"),
+                ("", "d")
+            ])
+        );
+        assert_eq!(
+            of(Shift::InsertOriginal),
+            pairs(&[
+                ("", "a"),
+                ("A", "b"),
+                ("B", "c"),
+                ("", "d"),
+                ("C", ""),
+                ("D", "")
+            ])
+        );
+        assert_eq!(
+            of(Shift::JoinTranslation),
+            pairs(&[("A", "a\\Nb"), ("B", "c\\Nd"), ("C", ""), ("D", "")])
+        );
+        assert_eq!(
+            of(Shift::JoinOriginal),
+            pairs(&[("A\\NB", "a"), ("C\\ND", "b"), ("", "c"), ("", "d")])
+        );
     }
 
     #[test]

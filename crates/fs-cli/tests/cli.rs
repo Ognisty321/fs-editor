@@ -269,6 +269,233 @@ fn edits_keep_the_files_frame_rate_encoding_and_format() {
     assert!(!ok && err.contains("cannot be used with"), "{err}");
 }
 
+/// A file in a simple format comes back byte for byte when nothing was edited; an edit says what
+/// it costs, and MicroDVD keeps its control codes.
+#[test]
+fn simple_formats_do_not_lose_in_silence() {
+    let dir = tempfile::tempdir().unwrap();
+    let srt = dir.path().join("a.srt");
+    let text = "7\n00:00:01,000 --> 00:00:02,000 X1:5\n{\\pos(10,20)}a {note}\n\nb\n\n";
+    let vtt = dir.path().join("a.vtt");
+    let cues = "WEBVTT - title\n\nSTYLE\n::cue { color: red }\n\nintro\n\
+                00:01.000 --> 00:02.000 line:20%\n<v Bob>Hi</v>\n";
+    for (file, text, lost) in [
+        (
+            &srt,
+            text,
+            &["\\pos", "braces", "blank lines", "positions"][..],
+        ),
+        (
+            &vtt,
+            cues,
+            &["header", "STYLE", "cue names", "line:20%", "<v>"],
+        ),
+    ] {
+        std::fs::write(file, text).unwrap();
+        for args in [
+            &["replace", "--find", "zzz", "--replace", "x", "--in-place"][..],
+            &["shift", "--by", "0ms", "--in-place"],
+        ] {
+            let (ok, _, err) = run(fsed().args(args).arg(file));
+            assert!(ok && !err.contains("without"), "{err}");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+        }
+        let (ok, _, err) = run(fsed().args(["shift", "--by", "1s"]).arg(file));
+        assert!(ok, "{err}");
+        for what in lost {
+            assert!(err.contains(what), "{what}: {err}");
+        }
+    }
+
+    let sub = dir.path().join("a.sub");
+    std::fs::write(
+        &sub,
+        "{1}{1}25\n{25}{50}{c:$0000FF}{y:b}red|{y:i}it\n{75}{100}x\n",
+    )
+    .unwrap();
+    let (ok, out, err) = run(fsed()
+        .args(["replace", "--find", "x", "--replace", "z"])
+        .arg(&sub));
+    assert!(ok && !err.contains("without"), "{err}");
+    assert_eq!(
+        out,
+        "{1}{1}25\n{25}{50}{y:b}{c:$0000FF}red|{y:i}it\n{75}{100}z\n"
+    );
+}
+
+/// What only a script holds is refused on another format, before anything is written.
+#[test]
+fn script_only_commands_refuse_other_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let (srt, txt) = (dir.path().join("a.srt"), dir.path().join("t.txt"));
+    let text = "1\n00:00:01,000 --> 00:00:02,000\na\n\n";
+    std::fs::write(&srt, text).unwrap();
+    std::fs::write(&txt, "b\n").unwrap();
+    for args in [
+        vec!["tl".as_ref(), "enable".as_ref(), srt.as_os_str()],
+        vec![
+            "tl".as_ref(),
+            "paste".as_ref(),
+            srt.as_os_str(),
+            txt.as_os_str(),
+        ],
+        vec![
+            "resample".as_ref(),
+            srt.as_os_str(),
+            "--to".as_ref(),
+            "100x100".as_ref(),
+        ],
+    ] {
+        let (ok, _, err) = run(fsed().args(&args).arg("--in-place"));
+        assert!(!ok && err.contains("fsed convert"), "{args:?}: {err}");
+        assert_eq!(std::fs::read_to_string(&srt).unwrap(), text);
+    }
+}
+
+/// The editing commands take the load options: MicroDVD's frame rate and the encoding.
+#[test]
+fn edits_take_load_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("a.sub");
+    std::fs::write(&sub, "{25}{50}one\n").unwrap();
+    let shift = |extra: &[&str]| run(fsed().args(["shift", "--by", "10s"]).args(extra).arg(&sub));
+    let (ok, out, err) = shift(&["--input-fps", "25"]);
+    assert!(ok && err == "shifted 1 line(s)\n", "{err}");
+    assert_eq!(out, "{275}{300}one\n");
+    let (ok, _, err) = shift(&[]);
+    assert!(ok && err.contains("--input-fps"), "{err}");
+
+    let srt = dir.path().join("a.srt");
+    let bytes = |t: &str| {
+        let cue = format!("1\n00:00:01,000 --> 00:00:02,000\n{t}\n\n");
+        encoding_rs::WINDOWS_1250.encode(&cue).0.into_owned()
+    };
+    for (text, extra) in [
+        ("Są tu łóżka.", &[][..]),
+        ("Naše", &["--encoding", "windows-1250"]),
+    ] {
+        std::fs::write(&srt, bytes(text)).unwrap();
+        let (ok, _, err) = run(fsed()
+            .args(["replace", "--find", "a", "--replace", "ą", "--in-place"])
+            .args(extra)
+            .arg(&srt));
+        assert!(ok, "{err}");
+        let written = std::fs::read(&srt).unwrap();
+        assert_eq!(written, bytes(&text.replace('a', "ą")), "{text}");
+    }
+}
+
+/// A negative time is a value, not an option; what is no time is refused.
+#[test]
+fn negative_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let ass = dir.path().join("a.ass");
+    let script = "[Script Info]\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, \
+                  MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,a-b\n";
+    std::fs::write(&ass, script).unwrap();
+    let edit = |args: &[&str]| run(fsed().args(args).arg(&ass));
+    let (ok, out, err) = edit(&["postprocess", "--lead-in", "-100ms", "--lead-out", "-50ms"]);
+    assert!(ok && out.contains("0:00:01.10,0:00:01.95"), "{out}{err}");
+    let (ok, out, err) = edit(&["shift", "--by", "1s", "--after", "-1s"]);
+    assert!(ok && out.contains("0:00:02.00,0:00:03.00"), "{out}{err}");
+    let (ok, out, err) = edit(&["replace", "--find", "-b", "--replace", "-c"]);
+    assert!(ok && out.contains(",,a-c"), "{out}{err}");
+    for args in [
+        &["frame", "-1s", "--fps", "25"][..],
+        &["frame", "--fps", "25", "-1s"],
+    ] {
+        let (ok, out, err) = run(fsed().args(args));
+        assert!(ok && out.contains("frame (exact): -25"), "{out}{err}");
+    }
+    for (args, why) in [
+        (&["shift", "--by", "NaNs"][..], "invalid time"),
+        (&["shift", "--by", "infs"], "invalid time"),
+        (&["shift", "--by", "-1e30s"], "invalid time"),
+        (&["postprocess", "--snap", "-5ms"], "must not be negative"),
+        (
+            &["postprocess", "--adjacent", "-5ms"],
+            "must not be negative",
+        ),
+    ] {
+        let (ok, out, err) = edit(args);
+        assert!(
+            !ok && out.is_empty() && err.contains(why),
+            "{args:?}: {err}"
+        );
+    }
+}
+
+/// `check` and `roundtrip` need files, and go on past one they cannot read.
+#[test]
+fn checking_commands_see_every_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = corpus("aegisub/ass-format-tests.ass");
+    for cmd in ["check", "roundtrip"] {
+        let none = fsed().arg(cmd).output().unwrap();
+        assert_eq!(none.status.code(), Some(2), "{cmd}");
+        let o = fsed()
+            .arg(cmd)
+            .arg(dir.path().join("nope.ass"))
+            .arg(&good)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2), "{cmd}");
+        let (out, err) = (
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr),
+        );
+        assert!(out.contains("ass-format-tests.ass"), "{cmd}: {out}");
+        // the system's words once
+        assert_eq!(err.matches("(os error 2)").count(), 1, "{cmd}: {err}");
+    }
+}
+
+/// `--in-place` on a read-only file says that it is one.
+#[test]
+fn read_only_file_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let ass = dir.path().join("a.ass");
+    std::fs::copy(corpus("aegisub/ass-format-tests.ass"), &ass).unwrap();
+    let before = std::fs::read(&ass).unwrap();
+    let mut perm = std::fs::metadata(&ass).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&ass, perm.clone()).unwrap();
+    let (ok, _, err) = run(fsed().args(["shift", "--by", "1s", "--in-place"]).arg(&ass));
+    assert!(!ok && err.matches("read-only").count() == 2, "{err}");
+    assert_eq!(std::fs::read(&ass).unwrap(), before);
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&ass, perm).unwrap();
+}
+
+/// `-o` puts a whole file in place of the old one and leaves nothing beside it; a device is written to.
+#[test]
+fn output_file_replaces_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (input, out) = (dir.path().join("a.ass"), dir.path().join("b.ass"));
+    let script = "[Script Info]\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, \
+                  MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,a\n";
+    std::fs::write(&input, script).unwrap();
+    std::fs::write(&out, "x".repeat(5000)).unwrap();
+    let shift = |to: &Path| {
+        run(fsed()
+            .args(["shift", "--by", "1s"])
+            .arg(&input)
+            .arg("-o")
+            .arg(to))
+    };
+    let (ok, _, err) = shift(&out);
+    assert!(ok, "{err}");
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        written,
+        script.replace("0:00:01.00,0:00:02.00", "0:00:02.00,0:00:03.00")
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    let (ok, _, err) = shift(Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" }));
+    assert!(ok, "{err}");
+}
+
 /// What would spoil a script is refused, with the reason, and nothing is written.
 #[test]
 fn nonsense_is_refused() {

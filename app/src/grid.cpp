@@ -2,7 +2,7 @@
 
 #include "audiobox.h"
 #include "editbox.h"
-#include "mainwindow.h"
+#include "mainwindow_p.h"
 #include "tabpanel.h"
 #include "theme.h"
 #include "videobox.h"
@@ -84,6 +84,7 @@ void Grid::resetFilter() {
     m_hiddenIds.clear();
     m_expanded.clear();
     m_keptHidden.clear();
+    m_left = 0;
     filterOn = QSettings().value("grid/filterAfterLoad").toBool() &&
                (!filterSpec.hide_styles.empty() || filterSpec.hide_comments);
     applyFilter();
@@ -116,6 +117,27 @@ void Grid::applySettings() {
     viewport()->update();
 }
 
+Grid::IgnoreFiltering::operator bool() const { return QSettings().value("grid/ignoreFiltering").toBool(); }
+
+Grid::IgnoreFiltering &Grid::IgnoreFiltering::operator=(bool on) {
+    QSettings().setValue("grid/ignoreFiltering", on);
+    return *this;
+}
+
+int Grid::rowFrom(int row, int steps) const {
+    const auto at = std::ranges::lower_bound(m_vis, size_t(std::max(0, row)));
+    // from a hidden row the first step ends on the nearest shown one
+    const bool between = at == m_vis.end() || *at != size_t(std::max(0, row));
+    const auto to = (at - m_vis.begin()) + steps - (between && steps > 0 ? 1 : 0);
+    return to >= 0 && to < std::ssize(m_vis) ? int(m_vis[size_t(to)]) : -1;
+}
+
+void Grid::clearMarker() {
+    if (m_marker < 0) return;
+    m_marker = -1;
+    viewport()->update();
+}
+
 void Grid::setTagMode(int mode) {
     m_tagMode = mode;
     viewport()->update();
@@ -130,6 +152,10 @@ void Grid::refresh() {
         m_rowCount = s.row_count();
         applyFilter();
         layoutColumns();
+        // the rows on the frame moved, or their times did
+        m_onVideo.clear();
+        if (m_videoMs >= 0)
+            for (size_t r : s.rows_at(m_videoMs)) m_onVideo.insert(r);
     }
     m_collisions.clear();
     if (m_tab->active() >= 0)
@@ -286,16 +312,34 @@ void Grid::layoutColumns() {
     const int rest = std::max(100, viewport()->width() - used);
     if (info.tl_mode) {
         add(Original, rest / 2);
-        add(Text, rest - rest / 2);
+        add(Text, rest - rest / 2 + m_left);
     } else {
-        add(Text, rest);
+        add(Text, rest + m_left); // scrolled sideways, it still ends at the grid's edge
     }
+}
+
+void Grid::setLeft(int x) {
+    int most = 0;
+    if (x > 0 && !m_widths.empty()) {
+        // the text column without its share of the scroll, against the longest text on show
+        const int room = m_widths.back() - m_left - 2 * Pad;
+        const QFontMetrics fm(font());
+        const int first = verticalScrollBar()->value(), rows = viewport()->height() / rowHeight();
+        for (int vi = first; vi < std::min(first + rows, int(m_vis.size())); ++vi)
+            most = std::max(most, fm.horizontalAdvance(cell(m_tab->s().row(m_vis[vi]), Text, m_vis[vi])) - room);
+    }
+    x = std::clamp(x, 0, most > 0 ? most + 2 * Pad : 0);
+    if (x == m_left) return;
+    m_left = x;
+    layoutColumns();
+    viewport()->update();
 }
 
 void Grid::resizeEvent(QResizeEvent *e) {
     QAbstractScrollArea::resizeEvent(e);
     layoutColumns();
     updateScroll();
+    setLeft(m_left); // a wider grid may need less of it
 }
 
 void Grid::updateScroll() {
@@ -311,7 +355,7 @@ int Grid::rowAt(int y) const {
 }
 
 int Grid::colAt(int x) const {
-    int left = 0;
+    int left = -m_left;
     for (size_t k = 0; k < m_cols.size(); ++k) {
         if (x < left + m_widths[k]) return m_cols[k];
         left += m_widths[k];
@@ -337,7 +381,7 @@ QString Grid::cell(const fsb::Row &r, int col, size_t index) const {
         if (s.size() > Cap) s = s.left(Cap) + QChar(0x2026);
         return s;
     };
-    const auto frames = [this] { return m_tab->edit() && m_tab->edit()->framesMode() && m_tab->video()->hasVideo(); };
+    const auto frames = [this] { return m_tab->edit() && m_tab->edit()->framesMode() && m_tab->video()->hasTimes(); };
     switch (col) {
     case Num: return QString::number(index + 1);
     case Layer: return QString::number(r.layer);
@@ -425,7 +469,7 @@ void Grid::paintEvent(QPaintEvent *) {
 
     // header
     p.fillRect(0, 0, w, rh, T.header);
-    int x = 0;
+    int x = -m_left;
     for (size_t k = 0; k < m_cols.size(); ++k) {
         p.setPen(T.headerText);
         drawCell(p, QRect(x + Pad, 0, m_widths[k] - 2 * Pad, rh), colName(m_cols[k]));
@@ -445,7 +489,8 @@ void Grid::paintEvent(QPaintEvent *) {
         // a gap in the visible rows marks a filtered block, "+" to expand; "-" folds it again
         const char *fold = !filterOn ? nullptr : gapBefore(vi) ? "+" : expandedStart(i) ? "-" : nullptr;
         const QString marks = fs::q(r.markers);
-        x = 0;
+        const bool selected = m_tab->isSelected(i);
+        x = -m_left;
         for (size_t k = 0; k < m_cols.size(); ++k) {
             const int c = m_cols[k];
             const QRect cr(x, y, m_widths[k], rh);
@@ -454,6 +499,7 @@ void Grid::paintEvent(QPaintEvent *) {
                 const QRect rest = QRect(x, y, w - x, rh).adjusted(Pad, 0, -Pad, 0);
                 const bool closed = std::ranges::binary_search(m_folded, i + 1);
                 p.fillRect(QRect(x, y, w - x, rh), T.comment);
+                if (selected) p.fillRect(QRect(x, y, w - x, rh), T.selection);
                 p.setPen(T.text);
                 drawCell(p, rest, QString(closed ? "▶  " : "▼  ") + fs::q(r.text));
                 break;
@@ -478,6 +524,8 @@ void Grid::paintEvent(QPaintEvent *) {
                        (c == Wraps && limits::wrapsOver(fs::q(r.wraps)))) {
                 p.fillRect(cr, T.error);
             }
+            // under the text, not over it; the number keeps its state's colour whole (Aegisub)
+            if (selected && c != Num) p.fillRect(cr, T.selection);
             const bool collide = (c == Text || c == Original) && m_collisions.contains(i);
             p.setPen(collide ? T.collision : T.text);
             const QString shown = cell(r, c, i);
@@ -499,15 +547,26 @@ void Grid::paintEvent(QPaintEvent *) {
         p.drawLine(0, y + rh - 1, w, y + rh - 1);
         if (marks.contains("[tree_opened]") && !m_widths.empty()) { // an open tree's lines, framed
             p.setPen(T.text);
-            p.drawLine(m_widths[0], y, m_widths[0], y + rh - 1);
+            p.drawLine(m_widths[0] - m_left, y, m_widths[0] - m_left, y + rh - 1);
             p.drawLine(w - 1, y, w - 1, y + rh - 1);
         }
         if (m_linked.contains(i)) p.fillRect(0, y + 1, 3, rh - 2, T.active);
-        if (m_tab->isSelected(i)) p.fillRect(0, y, w, rh, T.selection);
+
         if (int(i) == m_tab->active()) {
             p.setPen(QPen(T.active, 2));
-            p.drawRect(QRect(1, y + 1, m_widths.empty() ? 0 : m_widths[0] - 2, rh - 2));
+            p.drawRect(QRect(1 - m_left, y + 1, m_widths.empty() ? 0 : m_widths[0] - 2, rh - 2));
         }
+    }
+
+    // a window with nothing opened yet says how to begin
+    if (untouched(m_tab) && !m_tab->video()->hasVideo()) {
+        const QString key = m_tab->main()->action("openSubs")->shortcut().toString(QKeySequence::NativeText);
+        const int top = rh * (int(m_vis.size()) + 1);
+        p.setPen(T.headerText);
+        p.drawText(QRect(0, top, w, viewport()->height() - top).adjusted(Pad, 0, -Pad, 0),
+                   Qt::AlignCenter | Qt::TextWordWrap,
+                   key.isEmpty() ? tr("Drop subtitles or a video here")
+                                 : tr("Drop subtitles or a video here, or press %1").arg(key));
     }
 }
 
@@ -548,17 +607,24 @@ void Grid::clickRow(int vi, Qt::KeyboardModifiers mods) {
     }
 }
 
+// With Ctrl a second before the time, to see what leads up to it (Kainote)
+void Grid::seekLine(qint64 ms, Qt::KeyboardModifiers mods) {
+    m_tab->seekVideo(std::max<qint64>(0, mods & Qt::ControlModifier ? ms - 1000 : ms));
+}
+
 void Grid::mousePressEvent(QMouseEvent *e) {
     const QScopedValueRollback byHand(m_byHand, true);
     if (focusPolicy() & Qt::ClickFocus) setFocus();
     const int vi = rowAt(int(e->position().y()));
     const int col = colAt(int(e->position().x()));
+    // Kainote: the header dragged scrolls the grid sideways
+    if (e->button() == Qt::LeftButton && e->position().y() < rowHeight()) m_headerDrag = int(e->position().x()) + m_left;
     if (vi < 0) return;
     const size_t row = m_vis[vi];
     if (e->button() == Qt::LeftButton && e->modifiers() == Qt::NoModifier && isTreeHead(row))
         return toggleTree(row); // Kainote: a click on the description opens or closes the tree
     if (e->button() == Qt::LeftButton) {
-        if (col == Num && e->position().x() < 10 && filterOn && (gapBefore(vi) || expandedStart(row))) {
+        if (col == Num && e->position().x() + m_left < 10 && filterOn && (gapBefore(vi) || expandedStart(row))) {
             if (gapBefore(vi))
                 for (size_t r = vi > 0 ? m_vis[vi - 1] + 1 : 0; r < row; ++r) m_expanded.insert(r);
             else
@@ -573,7 +639,7 @@ void Grid::mousePressEvent(QMouseEvent *e) {
         clickRow(vi, e->modifiers());
         if (!(e->modifiers() & Qt::ControlModifier)) m_selectTo = vi;
         const auto r = m_tab->s().row(row);
-        if (col == Num) m_tab->seekVideo(e->modifiers() & Qt::ShiftModifier ? r.end : r.start);
+        if (col == Num) seekLine(e->modifiers() & Qt::ShiftModifier ? r.end : r.start, e->modifiers());
         else if (col == Start || col == End) m_tab->seekVideo(col == Start ? r.start : r.end);
     } else if (e->button() == Qt::MiddleButton) {
         if (e->modifiers() & Qt::ControlModifier) m_tab->setActive(int(row), false);
@@ -586,6 +652,7 @@ void Grid::mousePressEvent(QMouseEvent *e) {
 
 void Grid::mouseMoveEvent(QMouseEvent *e) {
     const QScopedValueRollback byHand(m_byHand, true);
+    if (m_headerDrag >= 0 && (e->buttons() & Qt::LeftButton)) return setLeft(m_headerDrag - int(e->position().x()));
     if (m_selectTo >= 0 && (e->buttons() & Qt::LeftButton)) {
         // a drag selects the lines it passes, the grid scrolling on past its edges (Aegisub), on a
         // timer while the mouse stays there, faster the farther it is
@@ -607,15 +674,12 @@ void Grid::mouseMoveEvent(QMouseEvent *e) {
     if (m_dragFrom < 0 || !(e->buttons() & Qt::LeftButton)) return;
     const int vi = rowAt(int(e->position().y()));
     if (vi < 0 || vi == m_dragFrom) return;
-    const auto moved = m_tab->s().move_rows(fs::slice(m_tab->selection()), vi - m_dragFrom);
+    moveShown(vi - m_dragFrom);
     m_dragFrom = vi;
-    m_tab->changed();
-    const auto rows = fs::vec(moved);
-    if (!rows.empty()) m_tab->setSelection(rows, int(rows.front()));
 }
 
 void Grid::mouseReleaseEvent(QMouseEvent *) {
-    m_dragFrom = m_selectTo = -1;
+    m_dragFrom = m_selectTo = m_headerDrag = -1;
     m_edgeTimer.stop();
 }
 
@@ -626,7 +690,7 @@ void Grid::mouseDoubleClickEvent(QMouseEvent *e) {
     if (e->modifiers() == Qt::NoModifier && isTreeHead(row)) return; // its press toggled the tree
     const int col = colAt(int(e->position().x()));
     const auto r = m_tab->s().row(row);
-    m_tab->seekVideo(col == End ? r.end : r.start);
+    seekLine(col == End ? r.end : r.start, e->modifiers());
 }
 
 bool Grid::isTreeHead(size_t row) { return fs::q(m_tab->s().row(row).markers).contains("[tree_description]"); }
@@ -676,11 +740,35 @@ void Grid::treeMenu(const QPoint &global, size_t row) {
 }
 
 void Grid::wheelEvent(QWheelEvent *e) {
+    // Shift, or a wheel or touchpad that turns sideways: the columns, 10 pixels at a time
+    const QPoint d = e->angleDelta();
+    const bool shift = e->modifiers() & Qt::ShiftModifier;
+    if (shift || std::abs(d.x()) > std::abs(d.y()))
+        return setLeft(m_left - 10 * m_sideWheel.take(d.x() ? d.x() : d.y(), 20));
     verticalScrollBar()->setValue(verticalScrollBar()->value() - m_wheel.take(e->angleDelta().y(), 40)); // three rows a notch
 }
 
 void Grid::moveSelection(int delta) {
-    const auto moved = fs::vec(m_tab->s().move_rows(fs::slice(m_tab->selection()), delta));
+    selectMoved(fs::vec(m_tab->s().move_rows(fs::slice(m_tab->selection()), delta)));
+}
+
+void Grid::moveShown(int steps) {
+    const auto sel = m_tab->selection();
+    if (sel.empty() || !steps) return;
+    // the shown row to end up beyond: the selected ones move with the block, so they are no steps
+    qint64 to = -1;
+    for (int left = std::abs(steps), row = int(sel.front()); left && (row = rowFrom(row, steps > 0 ? 1 : -1)) >= 0;)
+        if (!std::ranges::binary_search(sel, size_t(row))) {
+            to = row;
+            --left;
+        }
+    if (to < 0) return;
+    // where the block starts among the rows without it
+    if (steps > 0) to += 1 - (std::ranges::upper_bound(sel, size_t(to)) - sel.begin());
+    selectMoved(fs::vec(m_tab->s().move_rows(fs::slice(sel), to - qint64(sel.front()))));
+}
+
+void Grid::selectMoved(const std::vector<size_t> &moved) {
     m_tab->changed();
     if (!moved.empty()) {
         // the active line is where its place in the selection went (the rows close their gaps)
@@ -714,6 +802,12 @@ void Grid::keyPressEvent(QKeyEvent *e) {
         if (e->matches(QKeySequence::Copy)) return copy();
         if (e->matches(QKeySequence::Cut)) return cut();
         if (e->matches(QKeySequence::Paste)) return paste();
+        // the audio's keys the grid has no use for work here too, as Aegisub's do
+        if (m_tab->audio()->hasAudio())
+            if (const char *id = m_tab->main()->panelCommand(e, AudioBox::keys())) {
+                m_byHand = false; // a jump like the audio's own
+                return m_tab->audio()->runCommand(id);
+            }
         QAbstractScrollArea::keyPressEvent(e);
         return;
     }
@@ -763,11 +857,20 @@ void Grid::duplicate() {
 }
 
 void Grid::deleteRows() {
-    const auto sel = m_tab->selection();
+    auto sel = m_tab->selection();
+    std::erase_if(sel, [this](size_t r) { return !shown(r); }); // what the filter hides is not deleted unseen
     if (sel.empty()) return;
     m_tab->s().delete_rows(fs::slice(sel));
     m_tab->changed();
-    m_tab->setActive(std::min<int>(int(sel.front()), int(m_tab->s().row_count()) - 1));
+    // the line now in its place, or the nearest one shown
+    int row = std::min<int>(int(sel.front()), int(m_tab->s().row_count()) - 1);
+    if (!shown(size_t(row)))
+        for (const int step : {1, -1})
+            if (const int next = rowFrom(row, step); next >= 0) {
+                row = next;
+                break;
+            }
+    m_tab->setActive(row);
 }
 
 void Grid::deleteText() {
@@ -808,7 +911,7 @@ void Grid::swapRows() {
 // mode: 0 the texts joined, 1 the first kept, 2 the last kept, 3 as karaoke
 void Grid::joinRows(int mode) {
     const auto sel = m_tab->selection();
-    if (sel.size() < 2 || sel.size() > 20) return m_tab->main()->status(tr("Select from 2 to 20 lines to join them"));
+    if (sel.size() < 2) return m_tab->main()->status(tr("Select at least two lines to join them"));
     const auto r = m_tab->s().join_rows(fs::slice(sel), uint8_t(mode));
     m_tab->changed();
     if (r >= 0) m_tab->setActive(int(r));
@@ -912,7 +1015,7 @@ void Grid::contextMenu(const QPoint &global) {
     for (const char *id : {"recombine", "splitKaraoke"}) mw->action(id)->setEnabled(!tl);
     // the window's actions, so they take hotkeys (Aegisub, Kainote); the menu greys what the
     // selection cannot do, and they check it themselves when a hotkey runs them
-    const bool canJoin = sel.size() >= 2 && sel.size() <= 20, video = m_tab->video()->hasVideo();
+    const bool canJoin = sel.size() >= 2, video = m_tab->video()->hasVideo();
     const std::pair<const char *, bool> state[] = {
         {"swapLines", sel.size() == 2}, {"joinLines", canJoin},   {"joinKeepFirst", canJoin},
         {"joinKeepLast", canJoin},      {"joinKaraoke", canJoin}, {"splitBefore", video},
@@ -927,7 +1030,7 @@ void Grid::contextMenu(const QPoint &global) {
                            "recombine", "continuousPrev", "continuousNext"})
         m.addAction(mw->action(id));
     auto *split = m.addMenu(tr("Split lines"));
-    for (const char *id : {"splitBefore", "splitAfter", "splitFrames", "splitChars", "splitWords", "splitWraps"})
+    for (const char *id : {"splitBefore", "splitAfter", "splitFrames", "splitChars", "splitWords", "splitWraps", "splitKaraoke"})
         split->addAction(mw->action(id));
     m.addAction(mw->action("selectOnVideo"));
     m.addSeparator();
@@ -946,10 +1049,11 @@ void Grid::contextMenu(const QPoint &global) {
     m.addAction(mw->action("filterIgnoreInActions"));
     m.addAction(mw->action("changeFps"));
     m.addAction(mw->action("fpsFromVideo"));
-    if (tl) {
+    if (const QString f = fs::q(s.file_info().format); f == "ASS" || f == "SSA") {
         m.addSeparator();
         m.addAction(mw->action("pasteTranslation"));
-        m.addAction(mw->action("translationMatching"));
+        m.addAction(mw->action("pasteTranslationFile"));
+        if (tl) m.addAction(mw->action("translationMatching"));
     }
     m.addSeparator();
     m.addAction(mw->action("subsFromVideo"));

@@ -51,7 +51,7 @@ Unpack it anywhere and run `bin\fsed.exe` (Windows) or `bin/fsed` (Linux). There
 - **AviSynth and VapourSynth.** `.avs` and `.vpy` scripts open as video and audio when AviSynth+ or VapourSynth is installed; the libraries load only on first use.
 - **Audio.** GPU waveform and spectrogram, karaoke mode, playback and export of a selection to WAV.
 - **Visual typesetting.** `\pos`, `\move`, `\org`, `\clip`/`\iclip`, `\p` drawings, scaling and rotation directly on the video, plus an all-tags tool and positioning or scaling by a rectangle.
-- **Timing.** Drag times in the grid, Kainote's shift-times panel, the timing post-processor (lead-in/out, adjacent line linking, keyframe snapping), kanji timer, FPS change and resolution resampling.
+- **Timing.** Drag times in the grid, keyframe snapping from timecodes and keyframes files even without the video, Kainote's shift-times panel, the timing post-processor (lead-in/out, adjacent line linking, keyframe snapping), kanji timer, FPS change and resolution resampling.
 - **Translation and QC.** Kainote's translation mode (two text fields, an original-text column, aligning the translation to the original), translation and styling assistants, line filters (comments, untranslated, by style, hidden lines) and "Correct minor errors".
 - **Automation.** Aegisub Automation 4 scripts in Lua and MoonScript, running on LuaJIT.
 - **Everyday tools.** Style manager, font collector (including MKV attachments), attachments, Hunspell spell checking with thesaurus, find and replace, line selection, comparing two tabs, history, autosave and sessions.
@@ -66,7 +66,7 @@ Unpack it anywhere and run `bin\fsed.exe` (Windows) or `bin/fsed` (Linux). There
 fsed subs.ass video.mkv
 ```
 
-Files passed on the command line open in a tab. Subtitles, video, audio and keyframes can also be dropped anywhere on the window. A video with text subtitle tracks (ASS, SSA, SRT) opened in an empty tab offers to load one of them.
+Files passed on the command line open in a tab. Subtitles, video, audio, timecodes and keyframes can also be dropped anywhere on the window. A video with text subtitle tracks (ASS, SSA, SRT) opened in an empty tab offers to load one of them.
 
 <details>
 <summary><b>AviSynth and VapourSynth scripts</b></summary>
@@ -90,7 +90,7 @@ Spell checking uses Hunspell dictionaries (`xx_YY.aff` + `xx_YY.dic`) and synony
 
 ### Command line
 
-`fsed` also runs core operations without the GUI:
+The command-line tool runs the core operations without the GUI. The packages do not include it: build it with `cargo build --release -p fs-cli` (see [Building from source](#building-from-source)), which gives `target/release/fsed`.
 
 ```bash
 # delay everything after 10 minutes by 1.2 s
@@ -255,7 +255,7 @@ The GUI reads environment variables that let it be tested without user input. Sm
 | `FSED_SMOKE_MS` | time before the screenshot in ms (default 1000) |
 | `FSED_SMOKE_ROW=N` | selects row N (0-based, so 0 is grid line 1), which seeks the video like a click |
 | `FSED_SMOKE_ACTION=id;id` | runs menu commands in order, e.g. `styleManager`, `fontCollector`, `macro:Strip tags/Strip tags`; a number between them waits that many ms (`detachVideo;500;viewOnlySubs`) |
-| `FSED_SMOKE_MONKEY=seed,steps` | uses the window at random for that many steps instead of taking the screenshot: commands, keys, the mouse, the dialogs' controls. Each step is noted in `<FSED_SMOKE>.steps.txt`, so a crash names what it was in; every 250 steps everything is undone and redone, and the run ends with code 3 when the lines are not the same again. Start it in a scratch folder on copies of files, with `audio/volume=0;video/volume=0` in `FSED_SMOKE_SET` |
+| `FSED_SMOKE_MONKEY=seed,steps` | uses the window at random for that many steps instead of taking the screenshot: commands, keys, the mouse, the dialogs' controls. Each step is noted in `<FSED_SMOKE>.steps.txt`, so a crash names what it was in; every 250 steps everything is undone and redone, and the run ends with code 3 when the lines are not the same again. Start it in a scratch folder on copies of files, with `audio/volume=0` in `FSED_SMOKE_SET` |
 | `FSED_SMOKE_NAME=n` | settings of the run's own, for several runs side by side |
 | `FSED_SMOKE_TOOL=N` | enables visual tool N (0-based, in toolbar order under the video); needs `FSED_SMOKE_ROW` |
 | `FSED_SMOKE_CLICK=text` | clicks the button with this label in the open dialog |

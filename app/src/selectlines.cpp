@@ -9,6 +9,8 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
 #include <QListWidget>
 #include <QPushButton>
 #include <QRadioButton>
@@ -25,17 +27,19 @@
 SelectLinesDialog::SelectLinesDialog(MainWindow *main) : QDialog(main), m_main(main) {
     setWindowTitle(tr("Select lines"));
     auto *v = new QVBoxLayout(this);
+    auto *search = new QGroupBox(tr("Search"), this);
+    auto *f = new QFormLayout(search);
     auto *row = new QHBoxLayout;
-    m_with = new QRadioButton(tr("With"), this);
-    m_without = new QRadioButton(tr("Without"), this);
+    m_with = new QRadioButton(tr("With"), search);
+    m_without = new QRadioButton(tr("Without"), search);
     QSettings st; // the last search, as Aegisub and Kainote keep it
     (st.value("select/with", true).toBool() ? m_with : m_without)->setChecked(true);
-    m_find = new QComboBox(this); // with the recent searches (Kainote)
+    m_find = new QComboBox(search); // with the recent searches (Kainote)
     m_find->setEditable(true);
     m_find->setInsertPolicy(QComboBox::NoInsert);
     m_find->addItems(st.value("select/recent").toStringList());
     m_find->setCurrentText(st.value("select/text").toString());
-    auto *styles = new QToolButton(this);
+    auto *styles = new QToolButton(search);
     styles->setText("+");
     styles->setToolTip(tr("Choose styles"));
     connect(styles, &QToolButton::clicked, this, &SelectLinesDialog::chooseStyles);
@@ -43,42 +47,56 @@ SelectLinesDialog::SelectLinesDialog(MainWindow *main) : QDialog(main), m_main(m
     row->addWidget(m_without);
     row->addWidget(m_find, 1);
     row->addWidget(styles);
-    v->addLayout(row);
-    auto *f = new QFormLayout;
-    m_field = new QComboBox(this);
+    f->addRow(row);
+    m_field = new QComboBox(search);
     // the times as written in the grid (Kainote's)
     m_field->addItems({tr("Text"), tr("Styles"), tr("Actor"), tr("Effect"), tr("Start time"), tr("End time")});
     m_field->setCurrentIndex(st.value("select/field", 0).toInt());
     f->addRow(tr("Field"), m_field);
-    m_case = new QCheckBox(tr("Match case"), this);
-    m_regex = new QCheckBox(tr("Regular expressions"), this);
+    m_case = new QCheckBox(tr("Match case"), search);
+    m_regex = new QCheckBox(tr("Regular expressions"), search);
     m_case->setChecked(st.value("select/case", false).toBool());
     m_regex->setChecked(st.value("select/regex", false).toBool());
-    f->addRow(m_case, m_regex);
-    m_exact = new QCheckBox(tr("Exact match"), this); // the whole field (Aegisub); empty: the empty ones
+    m_exact = new QCheckBox(tr("Exact match"), search); // the whole field (Aegisub); empty: the empty ones
     m_exact->setChecked(st.value("select/exact", false).toBool());
-    f->addRow(m_exact);
-    m_dialogue = new QCheckBox(tr("Dialogue"), this);
-    m_comments = new QCheckBox(tr("Comments"), this);
+    auto *how = new QGridLayout;
+    how->addWidget(m_case, 0, 0);
+    how->addWidget(m_regex, 0, 1);
+    how->addWidget(m_exact, 1, 0);
+    f->addRow(how);
+    v->addWidget(search);
+    auto *kinds = new QGroupBox(tr("Kinds of lines"), this);
+    auto *kl = new QGridLayout(kinds);
+    m_dialogue = new QCheckBox(tr("Dialogue"), kinds);
+    m_comments = new QCheckBox(tr("Comments"), kinds);
     m_dialogue->setChecked(st.value("select/dialogue", true).toBool());
     m_comments->setChecked(st.value("select/comments", false).toBool());
-    f->addRow(m_dialogue, m_comments);
+    kl->addWidget(m_dialogue, 0, 0);
+    kl->addWidget(m_comments, 0, 1);
+    v->addWidget(kinds);
+    auto *selection = new QGroupBox(tr("Selection"), this);
+    auto *sl = new QGridLayout(selection);
     m_mode = new QButtonGroup(this);
-    const char *modes[] = {QT_TR_NOOP("Set selection"), QT_TR_NOOP("Add to selection"), QT_TR_NOOP("Deselect"),
+    const char *modes[] = {QT_TR_NOOP("New selection"), QT_TR_NOOP("Add to selection"), QT_TR_NOOP("Deselect"),
                            QT_TR_NOOP("Intersect with selection")};
-    QRadioButton *mode[4];
-    for (int k = 0; k < 4; ++k) m_mode->addButton(mode[k] = new QRadioButton(tr(modes[k]), this), k);
+    for (int k = 0; k < 4; ++k) {
+        auto *b = new QRadioButton(tr(modes[k]), selection);
+        m_mode->addButton(b, k);
+        sl->addWidget(b, k / 2, k % 2);
+    }
     if (auto *b = m_mode->button(st.value("select/mode", 0).toInt())) b->setChecked(true);
-    f->addRow(mode[0], mode[1]);
-    f->addRow(mode[2], mode[3]);
+    for (auto *g : {how, kl, sl}) // the columns of the boxes in line
+        for (int c : {0, 1}) g->setColumnStretch(c, 1);
+    v->addWidget(selection);
+    auto *af = new QFormLayout;
     m_action = new QComboBox(this);
     m_action->addItems({tr("Do nothing"), tr("Copy"), tr("Cut"), tr("Move to beginning"), tr("Move to end"),
                         tr("Set as comment"), tr("Delete")});
     m_action->setCurrentIndex(st.value("select/action", 0).toInt());
-    f->addRow(tr("Action"), m_action);
-    v->addLayout(f);
+    af->addRow(tr("Action"), m_action);
+    v->addLayout(af);
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Apply | QDialogButtonBox::Cancel, this);
-    auto *allTabs = bb->addButton(tr("Select on all tabs"), QDialogButtonBox::ActionRole);
+    auto *allTabs = bb->addButton(tr("Select on all tabs"), QDialogButtonBox::ResetRole);
     connect(bb, &QDialogButtonBox::accepted, this, [this] {
         apply({m_main->current()});
         accept();
@@ -142,7 +160,7 @@ void SelectLinesDialog::apply(const QList<TabPanel *> &tabs) {
         if (!hits) return; // a pattern that is wrong is so in every tab: told once
         n += *hits;
     }
-    m_main->status(tr("Selected %1 lines").arg(n));
+    m_main->status(n ? tr("Selected %1 lines").arg(n) : tr("No lines selected, only the active one is left"));
 }
 
 std::optional<size_t> SelectLinesDialog::applyTo(TabPanel *tab) {
@@ -216,8 +234,12 @@ std::optional<size_t> SelectLinesDialog::applyTo(TabPanel *tab) {
         for (size_t r : cur)
             if (r < match.size() && match[r] == keep) v.push_back(r);
     }
-    if (v.empty()) return 0;
     const int active = tab->active();
+    if (v.empty()) {
+        // the lines selected before are not left for a Delete that follows (Aegisub)
+        if (active >= 0) tab->setSelection({size_t(active)}, active);
+        return 0;
+    }
     tab->setSelection(v, active >= 0 && std::ranges::binary_search(v, size_t(active)) ? active : int(v.front()));
     switch (m_action->currentIndex()) {
     case 1: tab->grid()->copy(); break;

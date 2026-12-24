@@ -19,8 +19,9 @@ pub fn data_line(line: &str) -> Option<(u32, &str, &str)> {
     Some((id.trim().parse().ok()?, key, value))
 }
 
-/// Aegisub's `inline_string_decode`: `#XX` is the byte of that hex number.
-pub fn inline_decode(s: &str) -> String {
+/// Aegisub's `inline_string_decode`: `#XX` is the byte of that hex number. Bytes, as a script
+/// can store any (`luabins`).
+pub fn inline_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -37,7 +38,7 @@ pub fn inline_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// Aegisub's `AssFile::CleanExtradata`, which it runs before it saves a script: the entries no
@@ -57,7 +58,7 @@ pub fn clean(doc: &mut Document) -> bool {
         return false;
     };
     // each entry's key; of an id the section has twice, the first, which is the one found
-    let mut keys: HashMap<u32, String> = HashMap::new();
+    let mut keys: HashMap<u32, Vec<u8>> = HashMap::new();
     for line in lines {
         if let Some((id, key, _)) = data_line(&line.text) {
             keys.entry(id).or_insert_with(|| inline_decode(key));
@@ -74,10 +75,10 @@ pub fn clean(doc: &mut Document) -> bool {
             continue;
         }
         // the id of each key the line has data of
-        let mut found: Vec<(&str, u32)> = Vec::with_capacity(ids.len());
+        let mut found: Vec<(&[u8], u32)> = Vec::with_capacity(ids.len());
         for id in ids {
             let Some(key) = keys.get(id) else { continue };
-            match found.iter_mut().find(|(k, _)| *k == key.as_str()) {
+            match found.iter_mut().find(|(k, _)| *k == key.as_slice()) {
                 Some(of_key) => of_key.1 = *id,
                 None => found.push((key, *id)),
             }
@@ -145,8 +146,9 @@ mod tests {
         ] {
             assert_eq!(data_line(other), None, "{other}");
         }
-        assert_eq!(inline_decode("a#2Cb#3Ac#23d#0Ae#"), "a,b:c#d\ne#");
-        assert_eq!(inline_decode("za#C5#BC#zz"), "zaż#zz");
+        assert_eq!(inline_decode("a#2Cb#3Ac#23d#0Ae#"), b"a,b:c#d\ne#");
+        assert_eq!(inline_decode("za#C5#BC#zz"), "zaż#zz".as_bytes());
+        assert_eq!(inline_decode("#FF#00a"), b"\xFF\0a");
     }
 
     /// A script whose entries are all referred to is left as it is, to the byte.

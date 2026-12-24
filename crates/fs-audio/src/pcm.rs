@@ -133,6 +133,28 @@ impl AudioSource for MemorySource {
     }
 }
 
+/// `len` silent samples, or None when there is no memory for them: hours of audio are gigabytes,
+/// and a failed `vec!` would end the program with the subtitles unsaved.
+fn silence(len: usize) -> Option<Vec<i16>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let layout = std::alloc::Layout::array::<i16>(len).ok()?;
+    // SAFETY: the layout is of `len` samples and not empty; zeroed memory is valid samples, and
+    // the vector takes over memory of the global allocator with that very layout.
+    unsafe {
+        let p = std::alloc::alloc_zeroed(layout).cast::<i16>();
+        (!p.is_null()).then(|| Vec::from_raw_parts(p, len, len))
+    }
+}
+
+/// Error returned when there is no memory for the whole track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("there is not enough free memory for the audio of this length ({mb} MB)")]
+pub struct NoMemory {
+    pub mb: usize,
+}
+
 /// Error returned when loading is cancelled from the progress callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("audio loading cancelled")]
@@ -291,13 +313,14 @@ impl PcmBuffer {
     /// that part, as Aegisub's one decoder does through the whole track.
     ///
     /// `stereo`: a track of more than one channel keeps its stereo picture, in as much memory
-    /// again; otherwise, and for a mono track, the mono samples are all there is.
+    /// again, when there is that much; otherwise, and for a mono track, the mono samples are all
+    /// there is.
     pub fn load_in_background(
         first: Box<dyn AudioSource>,
         another: impl Fn() -> Option<Box<dyn AudioSource>> + Send + Sync + 'static,
         delay_ms: i64,
         stereo: bool,
-    ) -> (Self, Loading) {
+    ) -> Result<(Self, Loading), NoMemory> {
         let rate = first.sample_rate().max(1);
         let frames = first.num_frames().max(0);
         let parts = if frames > i64::from(rate) * 60 {
@@ -319,7 +342,7 @@ impl PcmBuffer {
         parts: usize,
         patience: Duration,
         stereo: bool,
-    ) -> (Self, Loading) {
+    ) -> Result<(Self, Loading), NoMemory> {
         let rate = first.sample_rate().max(1);
         // a day at most: a wild delay must not abort on the allocation
         let len = first
@@ -327,11 +350,11 @@ impl PcmBuffer {
             .max(0)
             .saturating_add(shift)
             .clamp(0, i64::from(rate) * 86400) as usize;
-        let samples = Arc::new(Samples::new(
-            vec![0i16; len],
-            stereo.then(|| vec![0i16; len]),
-            0,
-        ));
+        let mid = silence(len).ok_or(NoMemory {
+            mb: (len * size_of::<i16>()) >> 20,
+        })?;
+        let side = if stereo { silence(len) } else { None };
+        let samples = Arc::new(Samples::new(mid, side, 0));
         let size = len.div_ceil(parts.max(1)).max(1);
         let plan = Arc::new(Plan {
             parts: (0..len.div_ceil(size).max(1))
@@ -366,7 +389,7 @@ impl PcmBuffer {
                 plan.release(&first);
             }
         });
-        (Self { rate, samples }, Loading(plan))
+        Ok((Self { rate, samples }, Loading(plan)))
     }
 
     pub fn rate(&self) -> u32 {
@@ -703,7 +726,8 @@ mod tests {
                 .unwrap()
                 .is_stereo()
         );
-        let (pcm, _loading) = PcmBuffer::load_in_background(Box::new(one), || None, 0, true);
+        let (pcm, _loading) =
+            PcmBuffer::load_in_background(Box::new(one), || None, 0, true).unwrap();
         assert!(!pcm.is_stereo());
     }
 
@@ -846,7 +870,7 @@ mod tests {
             let first = Ramp::new(frames, seeks, Duration::ZERO, &reads);
             let patience = Duration::from_millis(100);
             let (pcm, _loading) =
-                PcmBuffer::load_with(first, Arc::new(more), 0, 4, patience, stereo);
+                PcmBuffer::load_with(first, Arc::new(more), 0, 4, patience, stereo).unwrap();
             assert_eq!((pcm.len(), pcm.is_stereo()), (frames, stereo));
             wait(&pcm);
             is_ramp(&pcm, 0, frames);
@@ -875,7 +899,8 @@ mod tests {
             4,
             Duration::from_secs(5),
             false,
-        );
+        )
+        .unwrap();
         wait(&pcm);
         is_ramp(&pcm, 0, frames);
         // each sample was read once, but for the part starts tried by a decoder that came late
@@ -902,7 +927,8 @@ mod tests {
         };
         let first = Ramp::new(frames, false, Duration::ZERO, &reads);
         let (pcm, _loading) =
-            PcmBuffer::load_with(first, Arc::new(more), 0, 4, Duration::from_secs(5), false);
+            PcmBuffer::load_with(first, Arc::new(more), 0, 4, Duration::from_secs(5), false)
+                .unwrap();
         wait(&pcm);
         is_ramp(&pcm, 0, frames);
         // each tried its part and found it had not seeked there: the first one read them all
@@ -923,14 +949,18 @@ mod tests {
             let first = Ramp::new(frames, true, Duration::ZERO, &reads);
             let stereo = shift % 5 == 0;
             let (pcm, _loading) =
-                PcmBuffer::load_with(first, Arc::new(none), shift, 1, PATIENCE, stereo);
+                PcmBuffer::load_with(first, Arc::new(none), shift, 1, PATIENCE, stereo).unwrap();
             assert_eq!(pcm.len(), (frames + shift).max(0));
             wait(&pcm);
             is_ramp(&pcm, shift, frames);
         }
+        // a track longer than any memory is an error, not the end of the program
+        assert!(silence(usize::MAX / 4).is_none());
+        assert_eq!(silence(3).unwrap(), [0; 3]);
         // in milliseconds of the track's rate
         let src = MemorySource::new(48000, 1, vec![0.0; 10]);
-        let (pcm, _loading) = PcmBuffer::load_in_background(Box::new(src), || None, 1, false);
+        let (pcm, _loading) =
+            PcmBuffer::load_in_background(Box::new(src), || None, 1, false).unwrap();
         assert_eq!(pcm.len(), 58);
     }
 
@@ -941,7 +971,8 @@ mod tests {
         // every read after the first chunk takes its time
         let first = Ramp::new(frames, true, Duration::from_millis(30), &reads);
         let (pcm, loading) =
-            PcmBuffer::load_with(first, Arc::new(none), 0, 1, Duration::from_secs(5), false);
+            PcmBuffer::load_with(first, Arc::new(none), 0, 1, Duration::from_secs(5), false)
+                .unwrap();
         let since = Instant::now();
         while pcm.ready() == 0 {
             assert!(since.elapsed() < Duration::from_secs(30));

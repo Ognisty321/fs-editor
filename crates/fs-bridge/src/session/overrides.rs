@@ -1,5 +1,7 @@
 //! Override tags written by the visual tools, the all-tags tool and Hydra.
 
+use std::sync::Arc;
+
 use fs_core::ops;
 use fs_core::tags::{self, Line, Tag};
 
@@ -245,9 +247,8 @@ impl Session {
             Some((key, from)) if key == amend && self.ed.would_amend(amend) => from.clone(),
             _ => {
                 let doc = &self.ed.doc;
-                let from: Vec<(usize, String)> = (evs.iter())
-                    .filter_map(|&e| Some((e, doc.event(e)?.text.clone())))
-                    .collect();
+                let from = (evs.iter()).filter_map(|&e| Some((e, doc.event(e)?.text.clone())));
+                let from = Arc::new(from.collect::<Vec<_>>());
                 self.shift_from = (!amend.is_empty()).then(|| (amend.to_owned(), from.clone()));
                 from
             }
@@ -279,7 +280,7 @@ impl Session {
                 let mut line = Line::parse(&from[k].1);
                 let drawn = |b: &tags::Block| matches!(b, tags::Block::Drawing { .. });
                 if what.drawing && line.blocks.iter().any(drawn) {
-                    let v = crate::visual::of_event(d, &ev.with_text(from[k].1.clone()));
+                    let v = crate::visual::of_line(d, ev, &line);
                     // at a scale of 0 nothing is shown
                     if v.fscx != 0.0 && v.fscy != 0.0 {
                         let (s, c) = v.frz.to_radians().sin_cos();

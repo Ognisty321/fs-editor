@@ -2,7 +2,7 @@
 //! the busted specs for aegisub.re/unicode/lfs/argcheck, the Automation 4
 //! test macros, and kara-templater on Aegisub's karaoke test files.
 
-use fs_automation::{Context, Dialog, DialogResult, Env, Host, Paths, RunError, Script};
+use fs_automation::{Context, Dialog, DialogResult, Env, Host, Paths, ReadOnly, RunError, Script};
 use fs_core::Document;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -507,11 +507,15 @@ fn cancel_discards_changes_and_read_only_validate() {
         s.run_macro(0, &d, &[0], Some(0), &ctx),
         Err(RunError::Cancelled)
     ));
-    assert_eq!(
-        s.validate_macro(0, &d, &[0], Some(0), &ctx),
-        (true, Some("dynamic help".into()))
-    );
-    assert!(!s.validate_macro(0, &d, &[0], None, &ctx).0);
+    // one hand-over of the lines serves every call
+    let mut on = ReadOnly::of(&d);
+    for _ in 0..2 {
+        assert_eq!(
+            s.validate_macro(0, &mut on, &[0], Some(0), &ctx),
+            (true, Some("dynamic help".into()))
+        );
+        assert!(!s.validate_macro(0, &mut on, &[0], None, &ctx).0);
+    }
     s.run_macro(1, &d, &[0], Some(0), &ctx).unwrap();
     let err = s.eval("return use_saved()").unwrap_err().to_string();
     assert!(err.contains("Subtitles object is no longer valid"), "{err}");
@@ -552,7 +556,10 @@ fn kara_templater_retime() {
     let d = doc("kara-templater-retime.ass");
     let n = d.event_count();
     let ctx = Context::default();
-    assert!(s.validate_macro(apply, &d, &[], None, &ctx).0);
+    assert!(
+        s.validate_macro(apply, &mut ReadOnly::of(&d), &[], None, &ctx)
+            .0
+    );
     let out = s.run_macro(apply, &d, &[n - 2], Some(n - 2), &ctx).unwrap();
     assert!(!f.log().contains("error"), "{}", f.log());
     let new = &out.commits.last().unwrap().1;
@@ -671,6 +678,17 @@ fn text_extents_from_lua_and_dialogs() {
           local meta, styles = karaskel.collect_head(subs, false)
           local w, h, d, e = aegisub.text_extents(styles.Default, 'Hello')
           assert(w > 50 and h > 40 and d > 0 and e >= 0, ('%f %f %f %f'):format(w, h, d, e))
+          -- the same again is the same, a style changed in place is not
+          assert(aegisub.text_extents(styles.Default, 'Hello') == w)
+          local sx = styles.Default.scale_x
+          styles.Default.scale_x = sx * 2
+          assert(math.abs(aegisub.text_extents(styles.Default, 'Hello') - 2 * w) < 0.01)
+          styles.Default.scale_x = sx
+          styles.Default.bold = not styles.Default.bold
+          assert(aegisub.text_extents(styles.Default, 'Hello') ~= w)
+          styles.Default.bold = not styles.Default.bold
+          assert(aegisub.text_extents(styles.Default, 'Hello!') > w)
+          assert(not pcall(aegisub.text_extents, {class = 'style'}, 'Hello'))
           assert(not pcall(aegisub.text_extents, {class = 'dialogue'}, 'x'))
           local btn, res = aegisub.dialog.display({
             {class = 'label', label = 'x'},
@@ -977,12 +995,21 @@ fn line_fields_extradata_and_insert_like_aegisub() {
           local r = subs[5]
           assert(r.text == '0.3', r.text)
           assert(r.extra.n == '5' and r.extra.k == 'v')
+          -- extradata is bytes
+          local bytes = ''
+          for i = 0, 255 do bytes = bytes .. string.char(i) end
+          local b = subs[6]
+          b.extra = {['b\xFF'] = bytes}
+          subs[6] = b
+          assert(subs[6].extra['b\xFF'] == bytes)
           assert(r.raw:find('A; B', 1, true) and r.raw:match('{=0=1}0%.3$'), r.raw)
           -- inserting after the last line appends: a style lands among the styles
           local style = subs[4]
           style.name = 'Added'
           subs.insert(#subs + 1, style)
           assert(subs[5].class == 'style' and subs[5].name == 'Added')
+          local wide = aegisub.text_extents(setmetatable({}, {__index = style}), 'Hi')
+          assert(wide and wide > 0)
           local w, h = subs.script_resolution()
           assert(w == 640 and h == 480)
         end)
@@ -1078,7 +1105,7 @@ fn dialog_values_coerce_like_aegisub() {
     let r = s.run_macro(0, &d, &[0], Some(0), &Context::default());
     r.unwrap_or_else(|e| panic!("{e}\n{}", f.log()));
     let dlg = f.host.2.lock().unwrap().clone().unwrap();
-    assert_eq!(dlg.controls[1].items, ["", "1", "2", "3"]);
+    assert_eq!(dlg.controls[1].items, ["1", "2", "3"]);
     assert_eq!(
         (dlg.controls[2].min, dlg.controls[2].max),
         (Some(0.0), Some(1000.0))

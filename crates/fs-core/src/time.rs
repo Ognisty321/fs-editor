@@ -158,6 +158,10 @@ impl Time {
             _ => (false, s),
         };
         let rest = rest.trim();
+        // `NaN` and `inf` are numbers to the parser, and one sign is enough
+        if !rest.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == ':') {
+            return None;
+        }
         let v = if let Some(n) = rest.strip_suffix("ms") {
             Time(n.trim().parse::<i64>().ok()?)
         } else if let Some(n) = rest.strip_suffix('s') {
@@ -365,5 +369,16 @@ mod tests {
         assert_eq!(Time::parse_offset("+0:01.00"), Some(Time(1000)));
         assert_eq!(Time::parse_offset("-1.2"), Some(Time(-1200)));
         assert_eq!(Time::parse_offset("300"), Some(Time(300)));
+        for no in [
+            "NaNs",
+            "infs",
+            "-inf.",
+            "--5",
+            "",
+            "-",
+            "-9223372036854775808x",
+        ] {
+            assert_eq!(Time::parse_offset(no), None, "{no}");
+        }
     }
 }

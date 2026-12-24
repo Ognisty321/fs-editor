@@ -17,13 +17,16 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QtConcurrentRun>
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <array>
 #include <memory>
+#include <tuple>
 #include <utility>
 
 namespace {
@@ -82,6 +85,32 @@ QString writeZip(const QString &path, const QStringList &files) {
     out.close();
     return out.error() == QFile::NoError ? QString() : out.errorString();
 }
+
+// The core's report in the window's language, a line a face:
+// "OK       Family (400, italic): file (attached)  missing glyphs: ..." or "MISSING  Family (700)";
+// and how many faces have a problem.
+std::pair<QString, int> readReport(const QString &report) {
+    static const QRegularExpression face(
+        R"(^(MISSING|FAUX|OK) +(.*?) \((\d+)(, italic)?\)(?:: (.*?)( \(attached\))?(?:  missing glyphs: (.*))?)?$)");
+    const QString missing = FontCollectorDialog::tr("MISSING"), faux = FontCollectorDialog::tr("FAUX"),
+                  ok = FontCollectorDialog::tr("OK");
+    const qsizetype width = std::max({missing.size(), faux.size(), ok.size()}) + 2;
+    QStringList lines = report.split('\n');
+    int problems = 0;
+    for (QString &line : lines) {
+        const auto m = face.match(line);
+        if (!m.hasMatch()) continue;
+        const QString tag = m.captured(1);
+        const bool gone = tag == "MISSING", glyphs = !m.captured(7).isEmpty();
+        problems += gone || glyphs;
+        line = (gone ? missing : tag == "FAUX" ? faux : ok).leftJustified(width) + m.captured(2) + " (" + m.captured(3) +
+               (m.captured(4).isEmpty() ? QString() : ", " + FontCollectorDialog::tr("italic")) + ')';
+        if (!gone) line += ": " + m.captured(5);
+        if (!m.captured(6).isEmpty()) line += ' ' + FontCollectorDialog::tr("(attached)");
+        if (glyphs) line += "  " + FontCollectorDialog::tr("missing glyphs:") + ' ' + m.captured(7);
+    }
+    return {lines.join('\n'), problems};
+}
 } // namespace
 
 FontCollectorDialog::FontCollectorDialog(TabPanel *tab) : QDialog(tab) {
@@ -115,6 +144,7 @@ FontCollectorDialog::FontCollectorDialog(TabPanel *tab) : QDialog(tab) {
     auto *report = new QPlainTextEdit(this);
     report->setReadOnly(true);
     report->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    report->setPlaceholderText(tr("Check lists the fonts the subtitles use and where each was found."));
     f->addRow(report);
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, this);
     auto *check = bb->addButton(tr("Check"), QDialogButtonBox::ActionRole);
@@ -126,6 +156,8 @@ FontCollectorDialog::FontCollectorDialog(TabPanel *tab) : QDialog(tab) {
     auto *attach = bb->addButton(tr("Attach to subtitles"), QDialogButtonBox::ActionRole);
     attach->setToolTip(tr("Embed the found fonts in the script's [Fonts] section (Aegisub)"));
     auto *pack = bb->addButton(tr("Pack into ZIP..."), QDialogButtonBox::ActionRole);
+    for (auto *b : findChildren<QPushButton *>()) b->setAutoDefault(false); // Enter checks
+    check->setDefault(true);
     // the script's fonts are read here, the font files on a worker (the first scan of the system's takes seconds)
     enum Mode { Check, Copy, ToSubs, Attach, Zip };
     auto run = [=, this](Mode mode, const QString &zip = {}) {
@@ -143,24 +175,23 @@ FontCollectorDialog::FontCollectorDialog(TabPanel *tab) : QDialog(tab) {
         if (tmp && !tmp->isValid()) return report->setPlainText(tmp->errorString());
         const QString dir = extra->text(), from = attached->isChecked() ? media : QString(),
                       to = mode == Copy ? dest->text() : mode == ToSubs ? subsDir : tmp ? tmp->path() : QString();
+        const auto filesIn = [](const QString &folder) {
+            QStringList files;
+            for (const QFileInfo &fi : QDir(folder).entryInfoList(QDir::Files)) files << fi.filePath();
+            return files;
+        };
         for (auto *b : {check, copy, toSubs, attach, pack}) b->setEnabled(false);
         report->setPlainText(tr("Searching for fonts..."));
         using Result = std::pair<bool, QString>; // ok, report or error
         auto *watch = new QFutureWatcher<Result>(this);
         connect(watch, &QFutureWatcher<Result>::finished, this, [=, this] {
             auto [ok, r] = watch->result();
-            const int missing = r.count("MISSING") + r.count("missing glyphs");
+            int problems = 0;
+            if (ok) std::tie(r, problems) = readReport(r);
             QString done = mode == Copy || mode == ToSubs ? tr("Copied to %1").arg(QDir::toNativeSeparators(to)) : QString();
-            QStringList files;
-            if (ok && tmp)
-                for (const QFileInfo &fi : QDir(tmp->path()).entryInfoList(QDir::Files)) files << fi.filePath();
-            if (ok && mode == Zip) {
-                const QString err = writeZip(zip, files);
-                if (!err.isEmpty()) ok = false, r = err;
-                done = tr("Packed into %1").arg(QDir::toNativeSeparators(zip));
-            }
+            if (mode == Zip) done = tr("Packed into %1").arg(QDir::toNativeSeparators(zip));
             if (ok && mode == Attach) {
-                const auto paths = fs::rvec(files);
+                const auto paths = fs::rvec(filesIn(tmp->path()));
                 try {
                     const size_t n = tab->s().attach_fonts({paths.data(), paths.size()});
                     if (n) tab->changed();
@@ -171,20 +202,24 @@ FontCollectorDialog::FontCollectorDialog(TabPanel *tab) : QDialog(tab) {
                 }
             }
             report->setPlainText(!ok ? r
-                                     : r + "\n" + (missing ? tr("%n problem(s) found.", nullptr, missing) : tr("All fonts found.")) +
+                                     : r + "\n" + (problems ? tr("%n problem(s) found.", nullptr, problems) : tr("All fonts found.")) +
                                            (done.isEmpty() ? QString() : "\n" + done));
             for (auto *b : {check, copy, attach, pack}) b->setEnabled(true);
             toSubs->setEnabled(!subsDir.isEmpty());
             watch->deleteLater();
         });
-        watch->setFuture(QtConcurrent::run([uses, dir, from, to]() -> Result {
+        // the worker holds `tmp` too: with the window closed meanwhile, the folder goes when it is done with it
+        watch->setFuture(QtConcurrent::run([uses, dir, from, to, tmp, zip, filesIn]() -> Result {
             rust::Vec<rust::String> dirs;
             if (!dir.isEmpty()) dirs.push_back(fs::rs(dir));
             // Kainote's external fonts folder is searched like the system's
             if (const QString ext = QSettings().value("fonts/externalDir").toString(); !ext.isEmpty())
                 dirs.push_back(fs::rs(ext));
             try {
-                return {true, fs::q(fsb::collect_fonts(**uses, std::move(dirs), fs::Utf8(from), fs::Utf8(to)))};
+                const QString found = fs::q(fsb::collect_fonts(**uses, std::move(dirs), fs::Utf8(from), fs::Utf8(to)));
+                if (!zip.isEmpty())
+                    if (const QString err = writeZip(zip, filesIn(tmp->path())); !err.isEmpty()) return {false, err};
+                return {true, found};
             } catch (const std::exception &e) {
                 return {false, QString::fromUtf8(e.what())};
             }

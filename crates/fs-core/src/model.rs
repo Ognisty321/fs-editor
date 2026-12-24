@@ -444,6 +444,57 @@ fn parse_flag(s: &str) -> bool {
 
 /// Format a float the way Aegisub does: no trailing zeros, no exponent.
 pub fn fmt_f64(v: f64) -> String {
+    let mut s = String::new();
+    push_f64(&mut s, v);
+    s
+}
+
+/// [`fmt_f64`] at the end of `out`. A drawing is thousands of numbers, so those of a size a
+/// script has are written digit by digit, with no text of their own first.
+pub fn push_f64(out: &mut String, v: f64) {
+    if v.abs() < 1e7 {
+        let scaled = v * 1e4;
+        let near = scaled.round();
+        // about halfway between two values the product's own rounding would decide: written exactly
+        if (scaled - near).abs() < 0.4999 {
+            let n = near.abs() as u64;
+            let (mut whole, mut part) = (n / 10_000, n % 10_000);
+            let mut digits = [0u8; 16];
+            let mut at = digits.len();
+            let mut put = |c: u8| {
+                at -= 1;
+                digits[at] = c;
+            };
+            if part != 0 {
+                let mut places = 4;
+                while part % 10 == 0 {
+                    part /= 10;
+                    places -= 1;
+                }
+                for _ in 0..places {
+                    put(b'0' + (part % 10) as u8);
+                    part /= 10;
+                }
+                put(b'.');
+            }
+            loop {
+                put(b'0' + (whole % 10) as u8);
+                whole /= 10;
+                if whole == 0 {
+                    break;
+                }
+            }
+            if near < 0.0 {
+                put(b'-');
+            }
+            out.extend(digits[at..].iter().map(|&c| c as char));
+            return;
+        }
+    }
+    out.push_str(&exact_f64(v));
+}
+
+fn exact_f64(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
         return format!("{}", v as i64);
     }
@@ -884,6 +935,38 @@ mod tests {
         assert_eq!(fmt_f64(2.5), "2.5");
         assert_eq!(fmt_f64(0.1 + 0.2), "0.3");
         assert_eq!(fmt_f64(-0.0), "0");
+    }
+
+    /// The digits written straight are those of the exact way, for whole numbers, halves of the
+    /// last place and numbers of any size.
+    #[test]
+    fn numbers_written_fast_are_the_same() {
+        let same = |v: f64| assert_eq!(fmt_f64(v), exact_f64(v), "{v:?}");
+        for v in [
+            0.00005,
+            0.00015,
+            1.00005,
+            99.99995,
+            0.99999,
+            9_999_999.999_95,
+            1e7,
+            1e15,
+            1e300,
+        ] {
+            same(v);
+            same(-v);
+        }
+        same(f64::NAN);
+        same(f64::INFINITY);
+        let mut seed = 1u64;
+        for k in 0..200_000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let r = (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+            same(r * [2.0, 200.0, 4e3, 3e6, 4e7][k % 5]);
+            same((r * 2e4).round() / [1.0, 2.0, 3.0, 1000.0, 20_000.0][k % 5]);
+        }
     }
 
     #[test]

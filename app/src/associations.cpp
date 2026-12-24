@@ -15,6 +15,7 @@ namespace {
 QString progId(const QString &ext) { return "FSEditor." + ext; }
 // the type's default program before this one took it, kept beside it to be put back
 constexpr const char *kPrevious = "FSEditor.Previous";
+QString openCommand(const QString &exe) { return "\"" + QDir::toNativeSeparators(exe) + "\" \"%1\""; }
 } // namespace
 
 bool supported() {
@@ -34,13 +35,19 @@ bool isOn(QSettings &classes, const QString &ext) {
     return classes.contains(progId(ext) + "/shell/open/command/Default");
 }
 
+bool isCurrent(QSettings &classes, const QString &ext, const QString &exe) {
+    return classes.value(progId(ext) + "/shell/open/command/Default")
+               .toString()
+               .compare(openCommand(exe), Qt::CaseInsensitive) == 0;
+}
+
 void set(QSettings &classes, const QString &ext, bool on, const QString &exe) {
     const QString id = progId(ext), type = "." + ext;
     const QString native = QDir::toNativeSeparators(exe);
     if (on) {
         classes.setValue(id + "/Default", QCoreApplication::translate("assoc", "%1 subtitles").arg(ext.toUpper()));
         classes.setValue(id + "/DefaultIcon/Default", native + ",0");
-        classes.setValue(id + "/shell/open/command/Default", "\"" + native + "\" \"%1\"");
+        classes.setValue(id + "/shell/open/command/Default", openCommand(exe));
         classes.setValue(type + "/OpenWithProgids/" + id, QString());
         const QString was = classes.value(type + "/Default").toString();
         if (was != id) {

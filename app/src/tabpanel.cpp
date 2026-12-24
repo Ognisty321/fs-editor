@@ -41,6 +41,7 @@ TabPanel::TabPanel(MainWindow *main) : QWidget(main), m_main(main), m_session(fs
     m_shift = new ShiftPanel(this);
     m_video = new VideoBox(this);
     m_audio = new AudioBox(this);
+    connect(m_audio, &AudioBox::volumeChanged, m_video, &VideoBox::showVolume);
 
     // [video | (audio / edit box)]  over  [grid | shift panel]
     m_vsplit = new QSplitter(Qt::Vertical, this);
@@ -138,6 +139,7 @@ TabPanel::TabPanel(MainWindow *main) : QWidget(main), m_main(main), m_session(fs
     showShiftPanel(st.value("layout/shiftTimes", true).toBool());
     changed();
     setActive(0);
+    if (st.value("layout/playerMode", false).toBool()) setPlayerMode(true);
 }
 
 TabPanel::~TabPanel() {
@@ -232,16 +234,28 @@ bool TabPanel::openSubs(const QString &path, const QString &encoding) {
         m_grid->verticalScrollBar()->setValue(top);
     // reopen the media remembered in the script, as Kainote does
     const QDir dir = QFileInfo(path).dir();
+    // on a share the script is not on itself: not looked for before the user agrees to it
+    const auto away = [&path](const QString &f) {
+        const QString at = share(f);
+        return !at.isEmpty() && at != share(path);
+    };
+    const int linked = QSettings()
+                           .value("video/linkedFiles", QSettings().value("video/openWithSubs", true).toBool() ? 1 : 0)
+                           .toInt();
     auto resolve = [&](const QString &key) {
         const QString v = fs::q(s().project_value(fs::Utf8(key)));
-        if (v.isEmpty() || v.startsWith("?dummy")) return QString();
-        const QString abs = QFileInfo(v).isAbsolute() ? v : dir.filePath(v);
-        return QFileInfo::exists(abs) ? abs : QString();
+        if (linked == 0 || v.isEmpty() || v.startsWith("?dummy")) return QString();
+        const QString abs = QFileInfo(v).isAbsolute() || !share(v).isEmpty() ? v : dir.filePath(v);
+        return away(abs) || QFileInfo::exists(abs) ? abs : QString();
     };
     // Aegisub's App/Auto/Load Linked Files: never, always, or after asking; only what is not open
     // already, and what is open stays when the script names nothing
-    const auto same = [](const QString &a, const QString &b) {
-        return !b.isEmpty() && QFileInfo(a).canonicalFilePath() == QFileInfo(b).canonicalFilePath();
+    const auto same = [&away](const QString &a, const QString &b) {
+        if (a.isEmpty() || b.isEmpty()) return false;
+        if (away(a) || away(b))
+            return QDir::cleanPath(QDir::fromNativeSeparators(a))
+                       .compare(QDir::cleanPath(QDir::fromNativeSeparators(b)), Qt::CaseInsensitive) == 0;
+        return QFileInfo(a).canonicalFilePath() == QFileInfo(b).canonicalFilePath();
     };
     const QString named = fs::q(s().project_value("Video File"));
     const QString dummy = named.startsWith("?dummy") && named != m_video->dummySpec() ? named : QString();
@@ -256,9 +270,6 @@ bool TabPanel::openSubs(const QString &path, const QString &encoding) {
     if (same(audio, m_audio->path()) || same(audio, video)) audio.clear();
     if (same(keyframes, m_keyframesPath)) keyframes.clear();
     if (same(timecodes, m_timecodesPath)) timecodes.clear();
-    const int linked = QSettings()
-                           .value("video/linkedFiles", QSettings().value("video/openWithSubs", true).toBool() ? 1 : 0)
-                           .toInt();
     bool load = linked == 1;
     if (linked == 2 && !(dummy + video + dummyAudio + audio + keyframes + timecodes).isEmpty()) {
         QString q = tr("Do you want to load the associated files?") + "\n";
@@ -269,6 +280,13 @@ bool TabPanel::openSubs(const QString &path, const QString &encoding) {
         if (!timecodes.isEmpty()) q += "\n" + tr("Load timecodes file: %1").arg(QDir::toNativeSeparators(timecodes));
         if (!keyframes.isEmpty()) q += "\n" + tr("Load keyframes file: %1").arg(QDir::toNativeSeparators(keyframes));
         load = QMessageBox::question(this, tr("Load files?"), q) == QMessageBox::Yes;
+    }
+    if (load) {
+        const bool reach = trustShares({video, audio, keyframes, timecodes}, path);
+        const bool hadAudio = !audio.isEmpty();
+        for (QString *f : {&video, &audio, &keyframes, &timecodes})
+            if (away(*f) && (!reach || !QFileInfo::exists(*f))) f->clear();
+        if (hadAudio && audio.isEmpty()) ownAudio = false;
     }
     if (load && !trustScripts({video, audio})) {
         if (fsb::is_media_script(fs::Utf8(video))) video.clear();
@@ -334,6 +352,46 @@ bool TabPanel::trustScripts(const QStringList &files, bool bySession) {
     QMessageBox box(QMessageBox::Warning, tr("Load linked scripts?"), ask.arg(scripts.join('\n')),
                     QMessageBox::Yes | QMessageBox::No, this);
     box.button(QMessageBox::Yes)->setText(tr("Trust the author && load"));
+    box.button(QMessageBox::No)->setText(tr("Do not load"));
+    box.setDefaultButton(QMessageBox::No);
+    return box.exec() == QMessageBox::Yes;
+}
+
+QString TabPanel::share(const QString &path) {
+    // the automation's share() (fs-bridge) is the same for the scripts a file lists
+    const QString p = QDir::fromNativeSeparators(path).replace('\\', '/').toLower();
+    if (p.startsWith("/??/")) return p;
+    if (!p.startsWith("//")) return {};
+    const QStringList parts = p.split('/', Qt::SkipEmptyParts);
+    // a device path can lead to a share by many spellings: each one is a place of its own
+    if (parts.isEmpty() || parts[0] == "?" || parts[0] == ".") return p;
+    return "//" + parts[0] + "/" + parts.value(1);
+}
+
+bool TabPanel::trustShares(const QStringList &files, const QString &by, bool bySession) {
+    QStringList shown, hosts;
+    for (const QString &f : files) {
+        const QString at = share(f);
+        if (at.isEmpty() || at == share(by)) continue;
+        const QString host = at.section('/', 0, 2) == "//?" || at.section('/', 0, 2) == "//." || at.startsWith("/??/")
+                                 ? at
+                                 : at.section('/', 2, 2);
+        if (!hosts.contains(host)) hosts << host;
+        if (const QString line = "    " + QDir::toNativeSeparators(f); !shown.contains(line)) shown << line;
+    }
+    if (shown.isEmpty()) return true;
+    const QString ask =
+        bySession ? tr("The session file names files on another computer: %1. Looking for them connects to it, and "
+                       "Windows may sign in there with your account. Only load them if you know that computer."
+                       "\n\nList of files:\n\n%2\n\nDo you want to load them now?")
+                  : tr("The subtitle file names files on another computer: %1. Looking for them connects to it, and "
+                       "Windows may sign in there with your account. Only load them if you know that computer. They "
+                       "are not required to view or edit the subtitle file.\n\nList of files:\n\n%2\n\nDo you want "
+                       "to load them now?");
+    QMessageBox box(QMessageBox::Warning, tr("Load files from the network?"), ask.arg(hosts.join(", "), shown.join('\n')),
+                    QMessageBox::Yes | QMessageBox::No, this);
+    box.setTextFormat(Qt::PlainText);
+    box.button(QMessageBox::Yes)->setText(tr("Connect && load"));
     box.button(QMessageBox::No)->setText(tr("Do not load"));
     box.setDefaultButton(QMessageBox::No);
     return box.exec() == QMessageBox::Yes;
@@ -406,6 +464,7 @@ bool TabPanel::openEmbedded(const QString &video, int index) {
     importStyles(false);
     m_sel.clear();
     m_active = 0;
+    m_edit->load(-1); // forget the revert text of the old file
     m_grid->resetFilter();
     changed();
     setActive(0);
@@ -464,6 +523,7 @@ void TabPanel::clearSubs() {
     m_embedded = {{}, -1};
     // what belonged to the file that is gone: its autosave mark and where a recovered copy saves to
     setProperty("autosaved", QVariant());
+    setProperty("autosaving", QVariant());
     setProperty("savePath", QVariant());
     updateVideoContext();
     if (!m_video->dummySpec().isEmpty()) s().set_project_value("Video File", fs::Utf8(m_video->dummySpec()));
@@ -491,6 +551,7 @@ void TabPanel::setActive(int row, bool select, bool follow) {
         }
         m_active = row;
     }
+    m_grid->clearMarker(); // the shift's marker follows the active line (Kainote)
     syncSelection();
     m_grid->refresh();
     m_grid->ensureVisible(m_active);
@@ -526,6 +587,7 @@ void TabPanel::toggleSelected(size_t r) {
     else m_sel.insert(r);
     syncSelection();
     m_grid->refresh();
+    m_video->view()->updateOverlay(); // the handles of the selected lines
 }
 
 void TabPanel::changed(int source) {
@@ -773,8 +835,23 @@ void TabPanel::matchResolution() {
     // a dummy video only fills in a missing resolution; exact multiples are kept for subpixel precision
     if (m_video->path().isEmpty() || (sx % vx == 0 && sy % vy == 0)) return;
     QSettings st;
-    if (!st.value("video/askResolution", true).toBool()) return;
+    // 0 leave, 1 ask, 2 resample; before there was the third it was a yes or no
+    const int action =
+        st.value("video/matchResolution", st.value("video/askResolution", true).toBool() ? 1 : 0).toInt();
+    if (action != 1 && action != 2) return;
+    const auto resample = [&](int arMode) {
+        fsb::ResampleSpec r{};
+        r.from_x = sx;
+        r.from_y = sy;
+        r.to_x = vx;
+        r.to_y = vy;
+        r.ar_mode = uint8_t(arMode); // stretch, add borders, remove borders
+        ss.resample(r);
+        changed();
+    };
     const bool arChanged = std::abs(double(sx) / sy - double(vx) / vy) / (double(vx) / vy) > .01;
+    // another aspect ratio is asked about all the same (Aegisub)
+    if (action == 2 && !arChanged) return resample(0);
     QDialog d(this);
     d.setWindowTitle(tr("Resolution mismatch"));
     auto *v = new QVBoxLayout(&d);
@@ -796,25 +873,19 @@ void TabPanel::matchResolution() {
     }
     group->button(std::clamp(st.value("video/resolutionChoice", 0).toInt(), 0, int(choices.size()) - 1))->setChecked(true);
     auto *dontAsk = new QCheckBox(tr("Don't ask again (can be turned back on in the settings)"), &d);
+    dontAsk->setToolTip(tr("Later videos: the subtitles stay as they are, or are resampled, as picked here. Before "
+                           "resampling to another aspect ratio you are always asked."));
+    dontAsk->setVisible(action == 1);
     v->addWidget(dontAsk);
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
     connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     v->addWidget(bb);
-    const bool ok = d.exec() == QDialog::Accepted;
-    if (dontAsk->isChecked()) st.setValue("video/askResolution", false);
-    if (!ok) return;
+    if (d.exec() != QDialog::Accepted) return;
     const int choice = group->checkedId();
     st.setValue("video/resolutionChoice", choice);
-    if (choice <= 0) return;
-    fsb::ResampleSpec r{};
-    r.from_x = sx;
-    r.from_y = sy;
-    r.to_x = vx;
-    r.to_y = vy;
-    r.ar_mode = uint8_t(choice - 1); // stretch, add borders, remove borders
-    ss.resample(r);
-    changed();
+    if (dontAsk->isChecked()) st.setValue("video/matchResolution", choice > 0 ? 2 : 0);
+    if (choice > 0) resample(choice - 1);
 }
 
 void TabPanel::openDummyVideo(const QString &spec) {
@@ -865,9 +936,12 @@ void TabPanel::closeKeyframes() {
 
 void TabPanel::openTimecodes(const QString &path) {
     std::vector<std::int64_t> tc;
-    if (!path.isEmpty() && m_video->hasVideo()) {
+    if (!path.isEmpty()) {
         try {
-            const auto v = fsb::load_timecodes(fs::Utf8(path), m_video->info().frames);
+            // Without a video its keyframes and frames still time lines on the audio alone, as in
+            // Aegisub. How many there are is not known then: enough for 3.7 hours at 60 a second.
+            constexpr qint64 withoutVideo = 800'000;
+            const auto v = fsb::load_timecodes(fs::Utf8(path), m_video->hasVideo() ? m_video->info().frames : withoutVideo);
             tc.assign(v.begin(), v.end());
         } catch (const rust::Error &e) {
             m_main->error(QString::fromUtf8(e.what()));
@@ -877,10 +951,10 @@ void TabPanel::openTimecodes(const QString &path) {
     m_timecodesPath = path;
     s().set_project_value("Timecodes File", fs::Utf8(path));
     if (!path.isEmpty()) m_main->addRecent("timecodes", path);
-    if (!m_video->hasVideo()) return;
     m_video->setTimecodes(std::move(tc));
     updateVideoContext();
     m_audio->docChanged();
+    emit statusChanged(); // times by frame are there, or gone
 }
 
 void TabPanel::setKeyframes(std::vector<std::int64_t> kf) {
@@ -929,6 +1003,7 @@ void TabPanel::setViewMode(int mode) {
 
 void TabPanel::setPlayerMode(bool on) {
     m_playerMode = on;
+    QSettings().setValue("layout/playerMode", on); // the next tab and the next start have it too (Kainote)
     m_video->setPlayerMode(on);
     applyLayout();
     if (on && m_video->hasVideo()) {

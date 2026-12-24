@@ -9,6 +9,9 @@ struct AVFrame;
 
 namespace fsmedia::script {
 
+/// path::string() throws for a name outside the system's code page.
+std::string utf8(const std::filesystem::path &p);
+
 enum class Kind { None, Avisynth, VapourSynth };
 /// By the file's extension.
 Kind kind_of(const std::filesystem::path &file);

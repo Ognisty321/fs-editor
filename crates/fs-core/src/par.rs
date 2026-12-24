@@ -2,6 +2,8 @@
 //! makes long: hundreds of thousands of lines of kilobytes each to parse, write or hash. A small
 //! job runs where it is called, so an ordinary script never starts a thread.
 
+use std::sync::{Mutex, PoisonError};
+
 /// The most threads one job is split over: past this the lines' allocations wait for each other
 /// more than the threads gain.
 const MAX_THREADS: usize = 8;
@@ -12,9 +14,13 @@ fn threads(len: usize, min_chunk: usize) -> usize {
     cores.min(MAX_THREADS).min(len / min_chunk.max(1)).max(1)
 }
 
-/// `f(index of the chunk's first item, chunk)` over consecutive chunks of `items`, each chunk on
-/// a thread of its own when there are at least two of `min_chunk` items; the results in the
-/// chunks' order. A panic in `f` is the caller's.
+/// The chunks for each thread. The threads take the next chunk as they finish one: with a single
+/// chunk each, all would wait for the one whose lines are the longest or whose core is busy.
+const CHUNKS_PER_THREAD: usize = 8;
+
+/// `f(index of the chunk's first item, chunk)` over consecutive chunks of `items`, on several
+/// threads when each is to have at least `min_chunk` items; the results in the chunks' order. A
+/// panic in `f` is the caller's.
 pub fn map_chunks<T: Sync, R: Send>(
     items: &[T],
     min_chunk: usize,
@@ -24,16 +30,8 @@ pub fn map_chunks<T: Sync, R: Send>(
     if n < 2 {
         return vec![f(0, items)];
     }
-    let size = items.len().div_ceil(n);
-    std::thread::scope(|s| {
-        let f = &f;
-        let running: Vec<_> = items
-            .chunks(size)
-            .enumerate()
-            .map(|(k, chunk)| s.spawn(move || f(k * size, chunk)))
-            .collect();
-        running.into_iter().map(joined).collect()
-    })
+    let size = items.len().div_ceil(n * CHUNKS_PER_THREAD);
+    in_order(items.chunks(size), n, |k, chunk| f(k * size, chunk))
 }
 
 /// [`map_chunks`] over chunks `f` may change or take from.
@@ -46,22 +44,38 @@ pub fn map_chunks_mut<T: Send, R: Send>(
     if n < 2 {
         return vec![f(0, items)];
     }
-    let size = items.len().div_ceil(n);
-    std::thread::scope(|s| {
-        let f = &f;
-        let running: Vec<_> = items
-            .chunks_mut(size)
-            .enumerate()
-            .map(|(k, chunk)| s.spawn(move || f(k * size, chunk)))
-            .collect();
-        running.into_iter().map(joined).collect()
-    })
+    let size = items.len().div_ceil(n * CHUNKS_PER_THREAD);
+    in_order(items.chunks_mut(size), n, |k, chunk| f(k * size, chunk))
 }
 
-fn joined<R>(thread: std::thread::ScopedJoinHandle<'_, R>) -> R {
-    thread
-        .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+/// `f(number, job)` of every job on `threads` threads, this one among them.
+fn in_order<J, R: Send>(
+    jobs: impl Iterator<Item = J> + Send,
+    threads: usize,
+    f: impl Fn(usize, J) -> R + Sync,
+) -> Vec<R> {
+    let jobs = Mutex::new(jobs.enumerate());
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let Some((k, job)) = job else { return done };
+            done.push((k, f(k, job)));
+        }
+    };
+    let mut done = std::thread::scope(|s| {
+        let others: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
+        let mut done = work();
+        for other in others {
+            match other.join() {
+                Ok(more) => done.extend(more),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
 }
 
 #[cfg(test)]

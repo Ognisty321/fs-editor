@@ -9,28 +9,28 @@ cargo run --release -p fs-cli -- <command> [options]
 ## Common rules
 
 * **Input formats** are detected from the content and the extension: ASS, SSA, SRT, WebVTT, MPL2, MicroDVD, TMP and TTXT (MPEG-4 Timed Text).
-* **Encoding** is detected in this order: BOM, UTF-16 without BOM, UTF-8, and finally chardetng with a hint for Polish.
-* **Load options** are accepted by the read-only commands `info`, `check`, `lines`, `fonts`, `styles` and by `convert`:
+* **Encoding** is detected in this order: BOM, UTF-16 without BOM, UTF-8, and finally chardetng with a hint for Polish, corrected where it takes Windows-1250 for ISO-8859-2 or Western European text (Windows-1252) for Central European. A guess from a few accented letters can still be wrong: `--encoding` settles it.
+* **Load options** are accepted by every command that reads subtitles except `roundtrip`, which always detects format and encoding:
   * `--format ass|ssa|srt|mpl2|microdvd|tmp|ttxt|vtt` forces the format;
   * `--encoding` forces the encoding, e.g. `windows-1250`;
-  * `--input-fps` gives the frame rate for MicroDVD files without an FPS header; the default is 23.976 (24000/1001).
-
-  The editing commands (`shift`, `sort`, `filter`, `replace`, `resample`, `change-fps`, `postprocess`, `tl …`, `lua`) and `roundtrip` always auto-detect format and encoding.
+  * `--input-fps` gives the frame rate for MicroDVD files without an FPS header; the default is 23.976 (24000/1001), and a note on stderr says when it was used.
 * **Output** of commands that change the file goes:
   * to stdout (the default);
   * to a file with `-o FILE` / `--output FILE`;
-  * back to the input file with `--in-place` (cannot be combined with `-o`). The file is overwritten directly; only `convert` writes atomically (temporary file, then rename).
+  * back to the input file with `--in-place` (cannot be combined with `-o`).
 
-  The input file's format, encoding and BOM are kept. A MicroDVD file is written back at the frame rate its header declares, or at 23.976 if it has none.
+  A file is written whole or not at all: to a temporary file beside it, which then takes its place.
+
+  The input file's format, encoding and BOM are kept. A MicroDVD file is written back at the frame rate its header declares, or at the one it was read with if it has none.
   * If the extension of the `-o` file names a different format than the input (e.g. `-o out.srt` for an ASS file), the command fails and points to `fsed convert`. This check covers `.ass`, `.ssa`, `.srt`, `.sub` (MicroDVD), `.ttxt` and `.vtt`.
   * If the edited text can no longer be stored in the input encoding, the file is written in an encoding that can hold it (UTF-8) and a note is printed to stderr.
-* **Lossless output**: lines the command did not change are written from their original text, together with line endings, comments and unknown sections.
+* **Lossless output** (ASS and SSA): lines the command did not change are written from their original text, together with line endings, comments and unknown sections. The other formats are written anew when the command changed anything (byte for byte as they were when it did not), and a note on stderr names what that leaves out: `\pos`, `{notes}` and blank lines inside a subtitle in SRT, the header, `STYLE` and `NOTE` blocks, cue names and most cue settings in WebVTT.
 * **Times** can be given as:
   * `1.5s`, `-250ms`, `300` (milliseconds), `2.5` (a bare number with a decimal point means seconds);
   * `0:00:02.10`, `+0:01.00`.
 * **Frame rate** is given with `--fps 23.976` or `--fps 24000/1001`. The values 23.976 (and 23.98), 29.97, 47.952 and 59.94 are turned into the exact NTSC fractions.
 * **VFR** is handled with `--timecodes file.txt` (v1 and v2 formats). `--timecodes` takes precedence over `--fps`.
-* **Exit codes**: 0 on success, 1 when a checking command finds problems (`check`, `roundtrip`, `fonts`) or a Lua script cancels, 2 on an error (unreadable file, bad option value and so on).
+* **Exit codes**: 0 on success, 1 when a checking command finds problems (`check`, `roundtrip`, `fonts`) or a Lua script cancels, 2 on an error (unreadable file, bad option value and so on). `check` and `roundtrip` go on past a file they cannot read, and exit with 2 at the end.
 
 ## Commands
 
@@ -47,10 +47,10 @@ cargo run --release -p fs-cli -- <command> [options]
 | `sort FILE` | Sorts by `--by KEY`: `start` (default), `end`, `style`, `actor`, `effect`, `layer` or `text`. |
 | `filter FILE` | Keeps only the matching lines and deletes the rest. |
 | `replace FILE --find X --replace Y` | Find and replace. |
-| `resample FILE --to 1920x1080` | Changes the script resolution, scaling styles, `\pos`, `\move`, `\org`, `\clip`, drawings, `\fs`, `\bord` and so on. The source resolution defaults to PlayResX/Y and can be set with `--from WxH`. When the aspect ratio changes, borders are added by default; `--stretch` stretches the picture instead. |
+| `resample FILE --to 1920x1080` | Changes the script resolution (ASS and SSA only), scaling styles, `\pos`, `\move`, `\org`, `\clip`, drawings, `\fs`, `\bord` and so on. The source resolution defaults to PlayResX/Y and can be set with `--from WxH`. When the aspect ratio changes, borders are added by default; `--stretch` stretches the picture instead. |
 | `change-fps FILE --from A --to B` | Converts times between two constant frame rates. |
 | `postprocess FILE` | Aegisub-style timing post-processor. |
-| `tl status`, `tl enable`, `tl disable` | Kainote-compatible translation mode: progress (rows, translated, doubtful), turning it on and off. `disable` keeps the translations and removes the originals of translated lines. |
+| `tl status`, `tl enable`, `tl disable` | Kainote-compatible translation mode: progress (rows, translated, doubtful), turning it on and off. `disable` keeps the translations and removes the originals of translated lines. The mode is kept in the script: `enable` and `paste` need an ASS or SSA file. |
 | `tl paste FILE TXT` | Pastes translations from a text file, one line per subtitle, turning translation mode on if needed. `--start N` sets the first row to fill (1-based, default 1). |
 | `tl extract-original FILE` | Prints the original texts, one per line, for translation outside the program. |
 | `frame VALUE` | Converts a time into a frame or the other way round; needs `--fps` or `--timecodes`. A frame number is prefixed with `f`, e.g. `f1500`. Prints the exact, start and end times and SMPTE for a frame, or the exact, line-start and line-end frames for a time. |
@@ -78,7 +78,7 @@ Command options that need more detail:
   * `--skip-tags` replaces nothing inside `{…}`;
   * `--field text|style|actor|effect` picks the field (default `text`).
 * **`postprocess`**:
-  * `--lead-in` and `--lead-out` add time before and after each line;
+  * `--lead-in` and `--lead-out` add time before and after each line, or take it away when negative;
   * `--adjacent TIME` links neighbouring lines with a gap smaller than TIME;
   * `--overlap TIME` links neighbouring lines that overlap by no more than TIME;
   * `--bias 0..1` sets where linked lines meet within the gap (0 = end of the previous line, 1 = start of the next; default 0.5);

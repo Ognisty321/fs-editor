@@ -245,6 +245,36 @@ mod tests {
         std::fs::remove_file(p).ok();
     }
 
+    /// The text the format check wrote is saved only while it is that of the lines.
+    #[test]
+    fn a_save_after_the_format_check_writes_the_lines_as_they_are() {
+        let mut s = session(ASS);
+        s.convert("srt").unwrap();
+        let p = std::env::temp_dir().join(format!("fsb-checked-{}.srt", std::process::id()));
+        let path = p.to_str().unwrap();
+        let edit = |s: &mut Session, text: &str| {
+            let mut r = s.row(0);
+            r.text = text.into();
+            s.set_row(0, &r, "");
+        };
+        let saved = |s: &mut Session| {
+            s.save(path).unwrap();
+            std::fs::read_to_string(path).unwrap()
+        };
+        edit(&mut s, "first");
+        assert!(s.lossless(path) && s.lossless(path));
+        assert!(saved(&mut s).contains("first"));
+        assert!(s.lossless(path));
+        edit(&mut s, "second");
+        let text = saved(&mut s);
+        assert!(text.contains("second") && !text.contains("first"));
+        // a line the format cannot say is seen after a check that passed
+        assert!(s.lossless(path));
+        edit(&mut s, r"{\pos(1,1)}x");
+        assert!(!s.lossless(path) && s.lossless("a.ass"));
+        std::fs::remove_file(p).ok();
+    }
+
     #[test]
     fn a_conversion_saves_under_a_new_name() {
         let mut s = session(ASS);

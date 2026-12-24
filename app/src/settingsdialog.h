@@ -7,6 +7,7 @@
 #include <QDialog>
 #include <functional>
 
+class QComboBox;
 class QFormLayout;
 
 class SettingsDialog : public QDialog {
@@ -30,6 +31,11 @@ public:
 signals:
     void applied(); // OK, Apply or Restore Defaults saved the options
 
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;
+
 private:
+    static void pick(QComboBox *box, const QString &value, const QString &name = {});
     void buildColorsPage(QFormLayout *form);
+    std::function<void()> m_saveColors;
 };

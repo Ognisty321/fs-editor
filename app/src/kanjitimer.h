@@ -11,6 +11,7 @@ class TabPanel;
 class QComboBox;
 class QCheckBox;
 class QLabel;
+class QPushButton;
 
 // Aegisub's kanji timer: groups a romaji karaoke line's syllables with the
 // characters of a kanji line and writes the timing onto the kanji line.
@@ -33,6 +34,7 @@ private:
     rust::Box<fsb::KanjiTimer> m_kt;
     QComboBox *m_src, *m_dst;
     QCheckBox *m_interpolate;
+    QPushButton *m_start;
     QLabel *m_srcView, *m_dstView;
     int m_srcRow = -1, m_dstRow = -1;
     std::vector<std::pair<size_t, QString>> m_changes;

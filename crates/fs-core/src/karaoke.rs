@@ -46,7 +46,23 @@ impl Karaoke {
         // one syllable after another, as every edit below keeps them (and Aegisub's karaoke
         // mode reads them): a `\kt` that jumps back would leave boundaries out of order
         k.recompute_starts();
+        // a line not timed yet keeps its syllables: they are all the timing it has
+        if dur > 0 {
+            k.fit(dur);
+        }
         k
+    }
+
+    /// The syllables fill the line: the last one goes on to its end, and those past the end are
+    /// cut there (Aegisub `Karaoke::Normalize`).
+    fn fit(&mut self, end: i64) {
+        if let Some(last) = self.syls.last_mut() {
+            last.duration_ms = last.duration_ms.max(end - last.start_ms);
+        }
+        for s in &mut self.syls {
+            s.start_ms = s.start_ms.min(end);
+            s.duration_ms = s.duration_ms.min(end - s.start_ms);
+        }
     }
 
     pub fn text(&self) -> String {
@@ -175,22 +191,25 @@ impl Karaoke {
         }
     }
 
-    /// Change the line's start/end: the first syllable absorbs the start
-    /// change and the last one the end change (durations never go negative).
+    /// Change the line's start/end. The boundaries between syllables stay where they are against
+    /// the audio: what lies before the new start or past the new end is cut off, however many
+    /// syllables that is, and the first and the last one reach to the new ends (Aegisub
+    /// `Karaoke::SetLineTimes`).
     pub fn set_line_times(&mut self, start: Time, end: Time) {
         let ds = (start - self.line_start).ms();
-        if let Some(first) = self.syls.first_mut() {
-            first.duration_ms = (first.duration_ms - ds).max(0);
-        }
         self.line_start = start;
         self.line_end = end.max(start);
-        self.recompute_starts();
         let total = (self.line_end - self.line_start).ms();
-        let used: i64 = self.syls.iter().map(|s| s.duration_ms).sum();
-        if let Some(last) = self.syls.last_mut() {
-            last.duration_ms = (last.duration_ms + total - used).max(0);
+        let n = self.syls.len();
+        let mut from = self.syls.first().map_or(0, |s| s.start_ms.min(total));
+        for i in 0..n {
+            let to = match self.syls.get(i + 1) {
+                Some(next) => (next.start_ms - ds).clamp(from, total),
+                None => total,
+            };
+            (self.syls[i].start_ms, self.syls[i].duration_ms) = (from, to - from);
+            from = to;
         }
-        self.recompute_starts();
     }
 
     /// Syllable under absolute time `t`.
@@ -342,6 +361,44 @@ mod tests {
         let mut k = Karaoke::from_event(&ev(r"{\k10}a{\k10}b", 0, 200));
         k.shift_markers(0, Time(500)); // the last boundary stops at the line end
         assert_eq!(k.text(), r"{\k20}a{\k0}b");
+    }
+
+    #[test]
+    fn line_times_past_whole_syllables_keep_the_other_boundaries() {
+        let times = |text: &str, start, end| {
+            let mut k = Karaoke::from_event(&ev(text, 0, 1000));
+            k.set_line_times(Time(start), Time(end));
+            (k.text(), k.markers())
+        };
+        let abc = r"{\k50}a{\k20}b{\k30}c";
+        // the start past the first syllable: the next one is cut, the last boundary stays at 700
+        assert_eq!(
+            times(abc, 600, 1000),
+            (r"{\k0}a{\k10}b{\k30}c".into(), vec![Time(600), Time(700)])
+        );
+        // the end before the last two
+        assert_eq!(times(abc, 0, 400).0, r"{\k40}a{\k0}b{\k0}c");
+        assert_eq!(times(abc, 800, 900).0, r"{\k0}a{\k0}b{\k10}c");
+        // both outwards: the outer syllables grow, the boundaries stay
+        assert_eq!(
+            times(abc, -200, 1300),
+            (r"{\k70}a{\k20}b{\k60}c".into(), vec![Time(500), Time(700)])
+        );
+    }
+
+    #[test]
+    fn syllables_fill_the_line_they_are_read_from() {
+        // too short: the last one goes on to the line's end, and its boundary can be dragged there
+        let mut k = Karaoke::from_event(&ev(r"{\k20}a{\k20}b", 0, 1000));
+        assert_eq!(k.syl_end(1), Time(1000));
+        assert_eq!(k.set_marker(1, Time(600)), Time(600));
+        assert_eq!(k.text(), r"{\k60}a{\k40}b");
+        // too long: cut at the end
+        let k = Karaoke::from_event(&ev(r"{\k50}a{\k20}b{\k30}c", 0, 600));
+        assert_eq!(k.text(), r"{\k50}a{\k10}b{\k0}c");
+        // a line without times keeps what it has
+        let k = Karaoke::from_event(&ev(r"{\k50}a{\k20}b", 0, 0));
+        assert_eq!(k.text(), r"{\k50}a{\k20}b");
     }
 
     #[test]

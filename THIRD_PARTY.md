@@ -10,55 +10,55 @@ Kainote code is **not** copied. The interface layout is recreated from the progr
 
 ## Rust crates (core and CLI)
 
-Versions are pinned in `Cargo.lock`. `cargo metadata` prints the full list, including transitive dependencies. Licences:
+Versions are pinned in `Cargo.lock`. The packages carry every linked crate's version and licence text in `licenses/rust-crates.txt`, which `tools/licences.py` writes from `cargo metadata`. The crates linked into the GUI on Windows and Linux:
 
-| Crate | Licence |
+| Licence | Crates |
 |---|---|
-| regex, regex-automata, regex-syntax | MIT OR Apache-2.0 |
-| aho-corasick, memchr | Unlicense OR MIT |
-| encoding_rs | (Apache-2.0 OR MIT) AND BSD-3-Clause |
-| chardetng | Apache-2.0 OR MIT |
-| clap (+ clap_builder, clap_derive, clap_lex, anstream, anstyle*) | MIT OR Apache-2.0 |
-| strsim | MIT |
-| anyhow, thiserror | MIT OR Apache-2.0 |
-| tempfile (tests only), fastrand, rustix, getrandom, libc, windows-sys | MIT OR Apache-2.0 (rustix, linux-raw-sys: also Apache-2.0 WITH LLVM-exception) |
-| unicode-ident | (MIT OR Apache-2.0) AND Unicode-3.0 |
-| proc-macro2, quote, syn, heck | MIT OR Apache-2.0 |
-| mlua, mlua-sys, luajit-src | MIT |
-| pcre2-sys (PCRE2 built from source) | MIT / Unlicense (crate), BSD-3-Clause (PCRE2) |
-| icu_casemap and ICU4X dependencies | Unicode-3.0 |
-| fontdb, ttf-parser | MIT OR Apache-2.0 |
-| spellbook (spell checking, Hunspell dictionaries) | MPL-2.0 (file-level copyleft; the crate is used unmodified) |
-| cc (build only) | MIT OR Apache-2.0 |
+| MIT OR Apache-2.0 | alsa, bitflags, bstr, cfg-if, chardetng, core_detect, cxx, dasp_sample, either, hashbrown, libc, link-cplusplus, lock_api, log, memmap2, num-complex, num-integer, num-traits, parking_lot, parking_lot_core, primal-check, regex, regex-automata, regex-syntax, roxmltree, rustc-hash, rustfft, scopeguard, serde, serde_core, simdutf8, smallvec, stable_deref_trait, strength_reduce, thiserror, transpose, ttf-parser, utf8_iter, utf_types, windows and windows-* |
+| MIT OR Apache-2.0 OR Zlib | maybe-dangling, tinyvec |
+| (Apache-2.0 OR MIT) AND BSD-3-Clause | encoding_rs |
+| MIT | alsa-sys, fontconfig-parser, fontdb, mlua, mlua-sys (with LuaJIT, MIT), realfft |
+| Unlicense OR MIT | aho-corasick, memchr, pcre2-sys (with PCRE2 built from source, BSD-3-Clause) |
+| Unicode-3.0 | icu_casemap and the ICU4X crates it uses (icu_*, litemap, potential_utf, tinystr, writeable, yoke, zerofrom, zerotrie, zerovec) |
+| Apache-2.0 | cpal |
+| Zlib | foldhash, slotmap |
+| MPL-2.0 (file-level copyleft; used unmodified) | spellbook (spell checking, Hunspell dictionaries) |
+
+The command-line tool adds clap and its crates, strsim and anyhow (MIT, or MIT OR Apache-2.0). Crates used only to build or test (cc, cxx-build, syn, tempfile and others) are not in the programs.
 
 ## Native, GUI and automation dependencies
 
-Versions come from [docs/research/dependencies.md](docs/research/dependencies.md).
+Versions come from [docs/research/dependencies.md](docs/research/dependencies.md). The packages carry the licence texts in `licenses/`, one file per component.
 
 | Component | Licence | How it is included |
 |---|---|---|
-| Qt 6.12 | LGPLv3 | dynamically |
+| Qt 6.12 | LGPLv3 | dynamically (`licenses/qt-LGPL-3.0.txt`, `qt-GPL-3.0.txt`) |
 | xcb-util-cursor | MIT/X Consortium | Linux ZIP, with the licence in `licenses/libxcb-cursor0.txt` |
 | `qsb` (qtshadertools) | GPLv3 | build time only, not distributed |
 | BestSource R23 | MIT | statically |
 | FFmpeg 9.1 | LGPL-2.1+ | dynamically, without `gpl` and `nonfree` |
-| xxHash | BSD-2-Clause | statically |
+| dav1d (AV1 decoding for FFmpeg) | BSD-2-Clause | dynamically |
+| xxHash | BSD-2-Clause | dynamically |
 | VapourSynth API headers (`VapourSynth4.h`, `VSScript4.h`, R82) | LGPL-2.1+ | headers only, in `crates/fs-media/cpp/vapoursynth/`; VapourSynth itself is neither linked nor bundled, it is loaded at run time from the user's installation |
 | AviSynth (AviSynth+) | GPL-2+ with an exception for the interface | nothing is bundled: the user's `avisynth.dll` is loaded at run time and called through the C interface, with our own declarations |
 | libp2p (sekrit-twc) | WTFPL | statically |
-| libass 0.17.5 | ISC | statically or dynamically |
-| FreeType | FTL | as a libass dependency |
-| HarfBuzz, Fontconfig | MIT | — |
+| libass 0.17.5 | ISC | dynamically |
+| FreeType | FTL | dynamically, for libass |
+| HarfBuzz | MIT | dynamically, for libass |
+| Fontconfig, Expat | MIT | dynamically, Linux only, for libass |
+| zlib, libpng, bzip2, Brotli | Zlib, libpng-2.0, bzip2-1.0.6, MIT | dynamically, for FreeType and FFmpeg |
+| ICU | Unicode-3.0 | Linux only, with Qt |
+| Microsoft Visual C++ runtime | Microsoft software licence terms, redistributable code | Windows only, `msvcp140*.dll`, `vcruntime140*.dll` |
 | FriBidi | LGPL-2.1+ | dynamically |
 | cxx, cpal, realfft | MIT / Apache-2.0 | crates |
 | LuaJIT | MIT | through `mlua` (vendored) |
-| LPeg 1.1.0 | MIT | C sources built by `cc` |
+| LPeg 1.1.0 | MIT | C sources built by `cc`, `crates/fs-automation/vendor/lpeg` |
 | luabins 0.3 (from the Aegisub subproject) | MIT | C sources built by `cc`, `crates/fs-automation/vendor/luabins` (licence in `COPYRIGHT`) |
 | MoonScript | MIT | bundled `moonscript.lua` file with the upstream licence |
 | Aegisub Automation 4 includes and autoloads (karaskel, utils, unicode, re, clipboard, lfs, kara-templater …) | BSD-3 / ISC / MIT | `crates/fs-automation/automation/`, with their headers kept; files without a header are covered by `LICENCE-Aegisub` |
 | Kana↔romaji table from libaegisub (`kana_table.cpp`) | ISC, © 2013 Thomas Goyne | data in `crates/fs-core/src/kana_table.rs` (kanji timer) |
 | Corrosion | MIT | build tool |
-| Tabler Icons 3.49.0 | MIT | SVG files in `app/icons/` (licence in `app/icons/LICENSE`), compiled in as Qt resources |
+| Tabler Icons 3.61.0 | MIT | SVG files in `app/icons/` (licence in `app/icons/LICENSE`), compiled in as Qt resources |
 
 ## Spelling dictionaries
 

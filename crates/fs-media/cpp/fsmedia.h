@@ -54,11 +54,14 @@ std::vector<Track> list_tracks(const std::filesystem::path &file);
 /// Font attachments of a file (Matroska), as (filename, bytes).
 std::vector<std::pair<std::string, std::vector<uint8_t>>> attached_fonts(const std::filesystem::path &file);
 
-/// Chapters of a file (Matroska, MP4), as (start in ms, title), by start.
+/// Chapters of a file (Matroska, MP4), as (start in ms, title), by start. Their times count from
+/// the first frame of the first video track, as VideoSource's do.
 std::vector<std::pair<int64_t, std::string>> chapters(const std::filesystem::path &file);
 
 /// Packets of one subtitle stream: the codec header (ASS: the script up to the
-/// [Events] Format line) and each packet's text with times in milliseconds.
+/// [Events] Format line) and each packet's text with times in milliseconds. In a file with video
+/// they count from its first frame, as VideoSource's do, so a line stays on the frames a player
+/// shows it on; one that starts before that frame has a negative start.
 struct SubPacket {
     int64_t start_ms = 0;
     int64_t duration_ms = 0;
@@ -127,8 +130,8 @@ struct FramePlanes {
     /// False for a frame that has no such planes here: a pixel format that is not planar YUV of 8 to
     /// 16 bits with 4:4:4, 4:2:2 or 4:2:0 chroma (packed, with alpha, RGB, grey, big-endian), a
     /// matrix swscale has no table for, an interlaced frame (swscale converts its fields apart), one
-    /// with mastering display metadata (swscale maps its colours) or one of another size than the
-    /// video. frame_rgba is the way for those; the rest is unset.
+    /// of another size than the video, or any of a video its file has turned or flipped. frame_rgba
+    /// is the way for those; the rest is unset.
     bool planar = false;
     /// False when a buffer was too small for its plane, and nothing was copied.
     bool copied = false;
@@ -164,7 +167,9 @@ public:
     VideoSource &operator=(const VideoSource &) = delete;
 
     const VideoInfo &info() const { return info_; }
-    /// Presentation time of every frame in milliseconds (VFR aware).
+    /// Presentation time of every frame in milliseconds (VFR aware), from the first frame's: a
+    /// container may start its video later than at 0 (MPEG-TS does), the editor's clock and the
+    /// audio (AudioSource) start with the picture, as Aegisub's do.
     const std::vector<int64_t> &timestamps_ms() const { return timestamps_; }
     /// Frame numbers of keyframes.
     const std::vector<int64_t> &keyframes() const { return keyframes_; }
@@ -176,16 +181,22 @@ public:
     void set_matrix(Matrix m, bool full_range_override = false, bool use_override_range = false);
 
     /// Decode frame `n` and convert it to RGBA8 (width*height*4 bytes,
-    /// opaque alpha) into `out`.
+    /// opaque alpha) into `out`, upright when the file says it lies turned or flipped.
     void frame_rgba(int64_t n, std::span<uint8_t> out);
     /// Decode frame `n` and copy its planes, each row after row without padding, into `y`, `u` and
     /// `v`. The sizes they need are in the answer, which says too when the planes were not copied.
     FramePlanes frame_planes(int64_t n, std::span<uint8_t> y, std::span<uint8_t> u, std::span<uint8_t> v);
 
+    /// The time a file's container gives the first frame of its first video track, in ms: what
+    /// timestamps_ms leaves out. 0 for a file without video.
+    static int64_t container_start_ms(const std::filesystem::path &file);
+
 private:
     struct Packets; // the packet index and its decoder (fsmedia.cpp)
     void convert(const AVFrame *frame, std::span<uint8_t> out, int64_t n);
     FramePlanes planes(const AVFrame *frame, std::span<uint8_t> y, std::span<uint8_t> u, std::span<uint8_t> v) const;
+    void count_from_first_frame();
+    void set_orientation(bool flip, int rotation);
     /// The AVColorSpace and AVColorRange a frame is converted with.
     void colour(const AVFrame *frame, int &colorspace, int &range) const;
     void index_in_background(const std::filesystem::path &file, int track, const std::filesystem::path &cache);
@@ -198,7 +209,11 @@ private:
     std::thread indexer_;
     VideoInfo info_;
     std::vector<int64_t> timestamps_;
+    int64_t start_ms_ = 0; // of the first frame in the container, which timestamps_ count from
     std::vector<int64_t> keyframes_;
+    bool flip_ = false; // the file's picture is upside down, and then
+    int rotation_ = 0;  // turned by this clockwise: 0, 90, 180 or 270; info_ has the size it is shown in
+    std::vector<uint8_t> lying_; // the RGBA of such a picture as it is in the file
     SwsContext *sws_ = nullptr;
     Matrix matrix_ = Matrix::Auto;
     bool range_override_ = false;

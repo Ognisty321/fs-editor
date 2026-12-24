@@ -19,7 +19,7 @@ namespace {
 // The newest release that is no draft and no pre-release, as GitHub tells it.
 const char *const kLatest = "https://api.github.com/repos/Ognisty321/fs-editor/releases/latest";
 const char *const kReleases = "https://github.com/Ognisty321/fs-editor/releases";
-const qint64 kDay = 24 * 60 * 60;
+const qint64 kDay = 24 * 60 * 60, kHour = 60 * 60;
 
 QList<int> numbers(const QString &version) {
     QList<int> n;
@@ -93,6 +93,7 @@ void updates::check(QWidget *parent, bool manual) {
     QObject::connect(reply, &QNetworkReply::finished, parent, [reply, parent, manual] {
         reply->deleteLater();
         const bool failed = reply->error() != QNetworkReply::NoError;
+        if (!manual && !failed) QSettings().setValue("main/updateNextCheck", QDateTime::currentSecsSinceEpoch() + kDay);
         answer(parent, manual, failed ? QByteArray() : reply->readAll(), failed ? reply->errorString() : QString());
     });
 }
@@ -102,6 +103,6 @@ void updates::checkAtStart(QWidget *parent) {
     if (!st.value("main/checkUpdates", false).toBool()) return;
     const qint64 now = QDateTime::currentSecsSinceEpoch();
     if (now < st.value("main/updateNextCheck", 0).toLongLong()) return;
-    st.setValue("main/updateNextCheck", now + kDay);
+    st.setValue("main/updateNextCheck", now + kHour); // with no answer, asked again after an hour (Aegisub)
     check(parent, false);
 }

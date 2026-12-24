@@ -19,6 +19,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 class TabPanel;
@@ -51,6 +52,7 @@ private:
     void paintOverlay(QPainter &p);
     void paintIndexing(QPainter &p);
     void paintDecoding(QPainter &p, int pct);
+    void moveMarker(qint64 t);
     QFont labelFont() const;
     int karaH() const;
     AudioBox *m_box;
@@ -65,7 +67,9 @@ private:
     // drag: 0 none, 1 start, 2 end, 3 ruler scroll, 4 a new selection from the press, 5 the line
     // moved, 6 the video scrubbed, 10+k karaoke boundary k
     int m_drag = 0;
-    std::pair<qint64, qint64> m_moveFrom; // the line's times when its move began
+    bool m_dragAll = false; // the other selected lines' starts (ends) go where the marker held does
+    std::pair<qint64, qint64> m_moveFrom; // the line's times at the press
+    int m_pressMulti = 0;                 // and AudioBox::m_multi
     Qt::MouseButton m_button = Qt::NoButton;
     int m_pressX = 0;
     qint64 m_pressT = 0;
@@ -103,11 +107,14 @@ public:
     bool opening() const { return !m_opening.isEmpty(); }
 
     void play(qint64 from, qint64 to, bool withVideo = false); // without: the video stops (Aegisub)
-    void setSpectrum(bool on); // the spectrum or the waveform, as its toggle sets it
+    void setSpectrum(bool on);
+    bool spectrum() const { return m_spectrum; } // the spectrum or the waveform, as its toggle sets it
     void stop();
     bool playing() const;
     qint64 positionMs() const;
     void setVolume(float v);
+    int volume() const; // percent, of the slider
+    void changeVolume(int v);
     qint64 markTime() const { return m_mark; }
     std::pair<qint64, qint64> selection() const { return {m_selStart, m_selEnd}; }
     void centerOn(qint64 ms);
@@ -124,6 +131,7 @@ public:
 
 signals:
     void opened(); // the audio open changed, or a file began or stopped being indexed
+    void volumeChanged(int percent);
 
 protected:
     void keyPressEvent(QKeyEvent *) override;
@@ -136,6 +144,8 @@ private:
     int xOf(qint64 ms) const { return int(std::clamp(double(ms - m_left) / m_msPerPx, -1e9, 1e9)); }
     qint64 msAt(int x) const { return m_left + qint64(x * m_msPerPx); }
     qint64 snap(qint64 ms, bool toggle) const;
+    qint64 snapBy(std::initializer_list<qint64> times, bool toggle, bool moved = false) const;
+    std::pair<qint64, qint64> playRange() const;
     qint64 markPlayMs() const;
     const std::vector<std::pair<qint64, qint64>> &inactiveLines() const;
     void setLeft(qint64 ms);
@@ -187,7 +197,9 @@ private:
     // other lines' starts and ends on the marker a Ctrl+drag took along (Aegisub), and which marker
     std::vector<size_t> m_linkStarts, m_linkEnds;
     int m_linkMarker = 0;
+    qint64 m_linkAt = 0; // where that marker is now
     int m_multi = 0; // what the other selected lines take on the commit: 1 the start, 2 the end, 4 the move
+    qint64 m_multiStart = 0, m_multiEnd = 0, m_multiBy = 0; // and those
     std::vector<fsb::Syllable> m_syl;
     int m_activeSyl = 0;
     QString m_autoText; // the automatic split shown, not written until edited or committed

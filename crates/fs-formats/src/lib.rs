@@ -4,6 +4,7 @@
 mod ebu_tables;
 pub mod encoding;
 pub mod export;
+mod lost;
 pub mod markup;
 pub mod simple;
 
@@ -14,6 +15,7 @@ use fs_core::model::AssVersion;
 use fs_core::vfr::Framerate;
 use fs_core::{Document, Event, EventKind, Time};
 
+pub use lost::lost_on_save;
 pub use simple::Sub;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -89,7 +91,7 @@ impl Format {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("I/O error: {0}")]
+    #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("could not recognise the subtitle format")]
     UnknownFormat,
@@ -501,16 +503,20 @@ fn save_text(doc: &Document, format: Format, opts: &SaveOptions) -> String {
     }
 }
 
+/// The override tags `markup` converts.
+const CONVERTED_TAGS: [&str; 10] = ["i", "b", "u", "s", "c", "1c", "an", "a", "fn", "fs"];
+
 /// Whether `format` holds all of `doc` (Aegisub's CanSave): lines of the one style with no
 /// actor, effect, margins or layer, tags the format can say, no attachments, and the text it
 /// writes reads back the same. Save goes to an ASS name otherwise.
 pub fn lossless(doc: &Document, format: Format, opts: &SaveOptions) -> bool {
+    format.is_ass() || lossless_text(doc, format, opts).is_some()
+}
+
+/// The text a save in `format`, one of the simple ones, writes when it holds all of `doc`
+/// ([`lossless`]): the check has to write it, so the save after it need not.
+pub fn lossless_text(doc: &Document, format: Format, opts: &SaveOptions) -> Option<String> {
     use fs_core::tags::{Block, Line};
-    if matches!(format, Format::Ass | Format::Ssa) {
-        return true;
-    }
-    // the ones `markup` converts
-    const KNOWN: [&str; 10] = ["i", "b", "u", "s", "c", "1c", "an", "a", "fn", "fs"];
     let plain = |e: &Event| {
         e.kind == EventKind::Dialogue
             && e.style == "Default"
@@ -519,41 +525,42 @@ pub fn lossless(doc: &Document, format: Format, opts: &SaveOptions) -> bool {
             && (e.layer, e.margin_l, e.margin_r, e.margin_v) == (0, 0, 0, 0)
             && (!e.text.contains('{')
                 || Line::parse(&e.text).blocks.iter().all(|b| match b {
-                    Block::Override { tags, .. } => {
-                        tags.iter().all(|t| KNOWN.contains(&t.name.as_str()))
-                    }
+                    Block::Override { tags, .. } => tags
+                        .iter()
+                        .all(|t| CONVERTED_TAGS.contains(&t.name.as_str())),
                     Block::Text(_) => true,
                     Block::Drawing { .. } | Block::Comment(_) => false,
                 }))
     };
     let mut evs: Vec<&Event> = doc.events().iter().map(|e| &e.event).collect();
     if !doc.attachments().is_empty() || !evs.iter().all(|e| plain(e)) {
-        return false;
+        return None;
     }
     // what the format cannot say (italics in part of an MPL2 line …) does not come back
-    let back = read_back(doc, format, opts);
+    let text = save_text(doc, format, opts);
+    let back = read_back(&text, format, opts);
     let canon = |t: &str| {
         let (runs, an) = markup::ass_to_runs(t);
         markup::runs_to_ass(&runs, an)
     };
     evs.sort_by_key(|e| e.start);
-    evs.len() == back.len()
+    let whole = evs.len() == back.len()
         && evs
             .iter()
             .zip(&back)
-            .all(|(e, b)| e.text == b.text || canon(&e.text) == canon(&b.text))
+            .all(|(e, b)| e.text == b.text || canon(&e.text) == canon(&b.text));
+    whole.then_some(text)
 }
 
-/// The lines a save of `doc` in the simple `format` writes, read back.
-fn read_back(doc: &Document, format: Format, opts: &SaveOptions) -> Vec<Sub> {
-    let text = save_text(doc, format, opts);
+/// The lines of the `text` a save in the simple `format` writes.
+fn read_back(text: &str, format: Format, opts: &SaveOptions) -> Vec<Sub> {
     match format {
-        Format::Srt => simple::parse_srt(&text),
-        Format::Vtt => simple::parse_vtt(&text),
-        Format::Mpl2 => simple::parse_mpl2(&text),
-        Format::MicroDvd => simple::parse_microdvd(&text, &opts.fps).0,
-        Format::Ttxt => export::parse_ttxt(&text).unwrap_or_default(),
-        _ => simple::parse_tmp(&text, LoadOptions::default().tmp_max_duration),
+        Format::Srt => simple::parse_srt(text),
+        Format::Vtt => simple::parse_vtt(text),
+        Format::Mpl2 => simple::parse_mpl2(text),
+        Format::MicroDvd => simple::parse_microdvd(text, &opts.fps).0,
+        Format::Ttxt => export::parse_ttxt(text).unwrap_or_default(),
+        _ => simple::parse_tmp(text, LoadOptions::default().tmp_max_duration),
     }
 }
 
@@ -563,7 +570,7 @@ pub fn reduce(doc: &mut Document, format: Format, opts: &SaveOptions) {
     if format.is_ass() {
         return;
     }
-    let subs = read_back(doc, format, opts);
+    let subs = read_back(&save_text(doc, format, opts), format, opts);
     doc.retain_events(|_| false);
     for s in subs {
         doc.push_event(Event::dialogue(s.start, s.end, "Default", &s.text));
@@ -581,13 +588,16 @@ pub fn save_bytes_fitting(
     format: Format,
     opts: &SaveOptions,
 ) -> (Vec<u8>, &'static Encoding, bool) {
-    let text = save_text(doc, format, opts);
-    let (enc, bom) = if encoding::holds(&text, opts.encoding) {
+    bytes_fitting(&save_text(doc, format, opts), opts)
+}
+
+fn bytes_fitting(text: &str, opts: &SaveOptions) -> (Vec<u8>, &'static Encoding, bool) {
+    let (enc, bom) = if encoding::holds(text, opts.encoding) {
         (opts.encoding, opts.bom)
     } else {
         (UTF_8, true)
     };
-    (encoding::encode(&text, enc, bom), enc, bom)
+    (encoding::encode(text, enc, bom), enc, bom)
 }
 
 /// The encoding and BOM it was written with ([`save_bytes_fitting`]).
@@ -597,20 +607,39 @@ pub fn save_file(
     format: Format,
     opts: &SaveOptions,
 ) -> Result<(&'static Encoding, bool), Error> {
-    let (bytes, enc, bom) = save_bytes_fitting(doc, format, opts);
-    // Kainote's: a read-only file says so, not with an OS error
-    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+    save_text_file(&save_text(doc, format, opts), path, opts)
+}
+
+/// [`save_file`] of a text there already is ([`lossless_text`]).
+pub fn save_text_file(
+    text: &str,
+    path: &Path,
+    opts: &SaveOptions,
+) -> Result<(&'static Encoding, bool), Error> {
+    let (bytes, enc, bom) = bytes_fitting(text, opts);
+    if is_read_only(path) {
         return Err(Error::ReadOnly);
     }
     replace_file(path, &bytes)?;
     Ok((enc, bom))
 }
 
+fn is_read_only(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
+}
+
 /// Writes a file whole or not at all: under another name first, which then takes the file's
 /// place. That name is this save's alone (Aegisub 3.5.1 names its own by the thread): an autosave,
 /// another window or another instance writing the same file at the same moment each rename a whole
-/// file into place.
+/// file into place. A read-only file is left alone, and the error says so (Kainote's), not with
+/// the system's words.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if is_read_only(path) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            Error::ReadOnly,
+        ));
+    }
     static SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = path.with_extension(format!(
         "{}.{}-{}.fs-tmp",
@@ -904,6 +933,8 @@ mod tests {
         let doc = load_file(&p, &LoadOptions::default()).unwrap().doc;
         let r = save_file(&doc, &p, Format::Srt, &SaveOptions::default());
         assert!(matches!(r, Err(Error::ReadOnly)));
+        let e = replace_file(&p, b"x").unwrap_err();
+        assert!(e.to_string().contains("read-only"), "{e}");
         #[allow(clippy::permissions_set_readonly_false)]
         perm.set_readonly(false);
         std::fs::set_permissions(&p, perm).unwrap();

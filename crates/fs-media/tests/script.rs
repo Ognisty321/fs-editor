@@ -224,6 +224,40 @@ fn vapoursynth_script_errors() {
 
 /// Variable frame rate has no rate in the clip: the first frame's duration stands in, and the
 /// script's own times are taken when it gives them.
+/// An RGB frame has no planes to show, so its RGB is asked for next: the script makes it once.
+#[test]
+fn vapoursynth_frame_is_made_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = dir.path().join("made.txt");
+    let text = format!(
+        r#"
+import vapoursynth as vs
+core = vs.core
+clip = core.std.BlankClip(width=64, height=48, format=vs.RGB24, length=5, color=[255, 0, 0])
+def note(n, f):
+    with open({:?}, "a") as log:
+        log.write(str(n))
+    return f
+out = core.std.ModifyFrame(clip, clip, note)
+core.std.SetVideoCache(out, 0)
+out.set_output(0)
+"#,
+        made.to_str().unwrap()
+    );
+    let path = script(dir.path(), "once.vpy", &text);
+    if !have(ScriptKind::VapourSynth, &path, "VapourSynth") {
+        return;
+    }
+    let mut v = Video::open(&path, -1, None, |_, _| true).unwrap();
+    std::fs::write(&made, "").unwrap();
+    for n in [2, 3] {
+        assert!(v.planes(n).unwrap().is_none());
+        let rgba = v.frame(n).unwrap();
+        near(pixel(&v, &rgba, 5, 5), [255, 0, 0], 0, "red");
+    }
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), "23");
+}
+
 #[test]
 fn vapoursynth_script_timecodes() {
     let dir = tempfile::tempdir().unwrap();

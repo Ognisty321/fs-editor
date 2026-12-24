@@ -697,6 +697,10 @@ pub mod ffi {
 
         fn row_count(self: &Session) -> usize;
         fn row_spans(self: &Session) -> Vec<RowSpan>;
+        /// Those of `rows`, one for each (zeros for a row that is not there).
+        fn spans_of(self: &Session, rows: &[usize]) -> Vec<RowSpan>;
+        /// The rows whose line has one of the styles.
+        fn rows_with_styles(self: &Session, styles: &[String]) -> Vec<usize>;
         fn column_info(self: &mut Session) -> ColumnInfo;
         /// Kainote's subtitle comparison of `rows` with `other_rows` of `other`.
         fn compare(
@@ -897,7 +901,7 @@ pub mod ffi {
         fn paste_translation(self: &mut Session, first: usize, text: &str) -> usize;
         /// Kainote's translation matching: `op` 0 delete, 1 insert, 2 join the translation;
         /// 3 delete, 4 insert, 5 join the original (`tlmode::Shift` order).
-        fn tl_shift(self: &mut Session, first: usize, count: usize, op: u8);
+        fn tl_shift_rows(self: &mut Session, rows: &[usize], op: u8);
 
         fn visual(self: &Session, row: usize) -> Visual;
         fn set_tags(self: &mut Session, rows: &[usize], tags: &str, amend: &str);

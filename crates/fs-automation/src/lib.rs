@@ -491,12 +491,30 @@ pub struct MacroOutcome {
     pub edit: Option<EditState>,
 }
 
+/// The subtitles `validate` and `is_active` look at, handed from one macro to the next: a menu
+/// asks every macro, and a heavily typeset script is a hundred thousand lines to hand over.
+pub struct ReadOnly {
+    doc: Arc<Document>,
+    state: Option<State>,
+}
+
+impl ReadOnly {
+    pub fn of(doc: &Document) -> Self {
+        ReadOnly {
+            doc: Arc::new(doc.clone()),
+            state: None,
+        }
+    }
+}
+
 struct Shared {
     env: Env,
     /// The compiled files of earlier loads; none when the state's Lua does not say what it is.
     chunks: Option<chunks::Cache>,
     ctx: Option<Context>,
-    doc: Option<Document>,
+    doc: Option<Arc<Document>>,
+    /// The sizes of texts measured in this run.
+    extents: extents::Measured,
     edit: EditState,
     edit_changed: bool,
     /// The running macro or filter: the title of its dialogs.
@@ -795,12 +813,8 @@ fn dialog_from_lua(
                         c.items.extend(coerce_str(v));
                     }
                 }
-                let value = string("value").unwrap_or_default();
-                // Aegisub: an empty value that is no item is offered as the first one
-                if value.is_empty() && !c.items.contains(&value) {
-                    c.items.insert(0, value.clone());
-                }
-                c.value = Some(DialogValue::Text(value));
+                // one that is no item leaves nothing picked
+                c.value = Some(DialogValue::Text(string("value").unwrap_or_default()));
             }
             "checkbox" => {
                 c.value = Some(DialogValue::Bool(matches!(
@@ -1005,15 +1019,30 @@ fn fs_table(lua: &Lua) -> mlua::Result<Table> {
             let Value::Table(t) = &style else {
                 return fail(lua, "Not a style entry");
             };
-            match t.raw_get::<Value>("class")? {
-                Value::String(c) if c.to_string_lossy().eq_ignore_ascii_case("style") => {}
-                _ => return fail(lua, "Not a style entry"),
+            // through the metatable, as lua_getfield reads it
+            let class = lua_str(lua, &t.get::<Value>("class")?);
+            if !class.is_some_and(|c| c.eq_ignore_ascii_case("style")) {
+                return fail(lua, "Not a style entry");
             }
             let Some(text) = lua_str(lua, &text) else {
                 return fail(lua, "bad argument #2 to 'text_extents' (string expected)");
             };
+            let Some(key) = subs::extents_key(t, &text) else {
+                // what is wrong with it, as the whole style's reading says it
+                return match subs::table_style(t, None) {
+                    Ok(s) => ret(lua, text_extents(&s, &text)),
+                    Err(e) => fail(lua, e),
+                };
+            };
+            if let Some(size) = shared(lua)?.extents.get(&key) {
+                return ret(lua, size);
+            }
             match subs::table_style(t, None) {
-                Ok(s) => ret(lua, text_extents(&s, &text)),
+                Ok(s) => {
+                    let size = text_extents(&s, &text);
+                    shared(lua)?.extents.put(key, size);
+                    ret(lua, size)
+                }
                 Err(e) => fail(lua, e),
             }
         })?,
@@ -1352,6 +1381,7 @@ impl Script {
             }),
             ctx: None,
             doc: None,
+            extents: extents::Measured::default(),
             edit: EditState::default(),
             edit_changed: false,
             feature_name: String::new(),
@@ -1492,7 +1522,7 @@ impl Script {
         rt: &Runtime,
         api: &Table,
         ctx: &Context,
-        doc: &Document,
+        doc: Arc<Document>,
         name: &str,
         progress: bool,
         dialog: bool,
@@ -1501,7 +1531,8 @@ impl Script {
         {
             let mut s = shared(&rt.lua)?;
             s.ctx = Some(ctx.clone());
-            s.doc = Some(doc.clone());
+            s.doc = Some(doc);
+            s.extents.clear(); // a font may have come or gone since the last run
             s.edit = ctx.edit;
             s.edit_changed = false;
             s.feature_name = name.to_string();
@@ -1555,20 +1586,21 @@ impl Script {
         &self,
         i: usize,
         field: &str,
-        doc: &Document,
+        on: &mut ReadOnly,
         selection: &[usize],
         active: Option<usize>,
         ctx: &Context,
     ) -> Result<Option<(&Lua, Vec<Value>)>, RunError> {
         let (rt, api, f) = self.feature(|r| &r.macros, i, field)?;
         let Some(f) = f else { return Ok(None) };
-        self.begin(rt, &api, ctx, doc, &self.macros[i].name, false, false)?;
+        let name = &self.macros[i].name;
+        self.begin(rt, &api, ctx, on.doc.clone(), name, false, false)?;
         let r = (|| -> Result<Vec<Value>, RunError> {
-            let st = State::new(doc, false, false);
+            let st = (on.state.take()).unwrap_or_else(|| State::new(&on.doc, false, false));
             let (sel, act) = Self::selection_args(&rt.lua, &st, selection, active)?;
             let (h, subs) = Self::subs(rt, &api, st)?;
             let r = call(&rt.lua, &api, &f, (subs, sel, act));
-            h.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+            on.state = h.0.lock().unwrap_or_else(|e| e.into_inner()).take();
             r
         })();
         self.end(rt, &api)?;
@@ -1580,12 +1612,12 @@ impl Script {
     pub fn validate_macro(
         &self,
         i: usize,
-        doc: &Document,
+        on: &mut ReadOnly,
         selection: &[usize],
         active: Option<usize>,
         ctx: &Context,
     ) -> (bool, Option<String>) {
-        match self.read_only_call(i, "validate", doc, selection, active, ctx) {
+        match self.read_only_call(i, "validate", on, selection, active, ctx) {
             Ok(Some((lua, v))) => {
                 let help = v.get(1).and_then(|h| lua_str(lua, h));
                 (
@@ -1606,12 +1638,12 @@ impl Script {
     pub fn macro_is_active(
         &self,
         i: usize,
-        doc: &Document,
+        on: &mut ReadOnly,
         selection: &[usize],
         active: Option<usize>,
         ctx: &Context,
     ) -> Option<bool> {
-        match self.read_only_call(i, "is_active", doc, selection, active, ctx) {
+        match self.read_only_call(i, "is_active", on, selection, active, ctx) {
             Ok(Some((_, v))) => Some(v.first().is_some_and(truthy)),
             Ok(None) => None,
             Err(e) => {
@@ -1653,7 +1685,7 @@ impl Script {
         let (rt, api, f) = self.feature(|r| &r.macros, i, "process")?;
         let f = f.ok_or(RunError::NotLoaded)?;
         let name = self.macros[i].name.clone();
-        self.begin(rt, &api, ctx, doc, &name, true, true)?;
+        self.begin(rt, &api, ctx, Arc::new(doc.clone()), &name, true, true)?;
         let run = (|| -> Result<_, RunError> {
             let st = State::new(doc, true, true);
             let base = st.first_event_index() as i64 + 1;
@@ -1810,7 +1842,8 @@ impl Script {
     ) -> Result<Option<Dialog>, RunError> {
         let (rt, api, f) = self.feature(|r| &r.filters, i, "config")?;
         let Some(f) = f else { return Ok(None) };
-        self.begin(rt, &api, ctx, doc, &self.filters[i].name, false, false)?;
+        let name = &self.filters[i].name;
+        self.begin(rt, &api, ctx, Arc::new(doc.clone()), name, false, false)?;
         let r = (|| -> Result<Vec<Value>, RunError> {
             let (h, subs) = Self::subs(rt, &api, State::new(doc, false, false))?;
             let r = call(&rt.lua, &api, &f, (subs, rt.lua.create_table()?));
@@ -1838,7 +1871,8 @@ impl Script {
     ) -> Result<Document, RunError> {
         let (rt, api, f) = self.feature(|r| &r.filters, i, "process")?;
         let f = f.ok_or(RunError::NotLoaded)?;
-        self.begin(rt, &api, ctx, doc, &self.filters[i].name, true, false)?;
+        let name = &self.filters[i].name;
+        self.begin(rt, &api, ctx, Arc::new(doc.clone()), name, true, false)?;
         let run = (|| -> Result<_, RunError> {
             let (h, subs) = Self::subs(rt, &api, State::new(doc, true, false))?;
             let r = call(

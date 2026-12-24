@@ -11,7 +11,7 @@ links = "fs_media_cpp"
 cxx = "1.0.206"
 fs-audio = { path = "../fs-audio" }
 fs-core = { path = "../fs-core" }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 
 [build-dependencies]
 cxx-build = "1.0.206"

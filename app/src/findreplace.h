@@ -7,6 +7,9 @@
 #include <QDialog>
 #include <QPointer>
 #include <array>
+#include <atomic>
+#include <memory>
+#include <optional>
 #include <utility>
 
 class TabPanel;
@@ -16,7 +19,7 @@ class QComboBox;
 class QCheckBox;
 class QRadioButton;
 class QLabel;
-class QTabWidget;
+class QTabBar;
 class QTreeWidget;
 class QPushButton;
 
@@ -24,10 +27,12 @@ class FindDialog : public QDialog {
     Q_OBJECT
 public:
     explicit FindDialog(MainWindow *main);
+    ~FindDialog() override; // a search or replacing in files stops with it
     void showTab(int tab); // 0 find, 1 replace, 2 find in files
     void findNext();
 private:
-    fsb::FindSpec spec(TabPanel *tab) const;
+    // the search as set, in the lines of the tab it is for; none when that is no line
+    std::optional<fsb::FindSpec> spec(TabPanel *tab) const;
     bool ready() const; // something to look for: Kainote's start / end of text find empty fields
     void remember(bool replace); // the recent searches and the options, as Aegisub keeps them
     std::array<std::pair<QCheckBox *, const char *>, 7> options() const;
@@ -35,6 +40,7 @@ private:
     void findAll(const QList<TabPanel *> &tabs);
     void findInFiles();
     void replaceInFiles(); // Kainote's Replace in subtitles, each file backed up first
+    void setFilesRunning(bool on); // one job in files at a time, which Stop ends
     bool filesReady();     // the folder search's settings kept; false without a folder or a valid search
     void clearResults();
     void addResults(TabPanel *tab, const QString &title, const QString &path, const rust::Vec<fsb::FindMatch> &found);
@@ -42,12 +48,13 @@ private:
     void goToResult(class QTreeWidgetItem *item);
     void replaceChecked(); // Kainote's: the matches ticked in the results, each where it was found
     MainWindow *m_main;
-    QTabWidget *m_tabs;
+    QTabBar *m_tabs;
     QComboBox *m_find, *m_replace;
     QCheckBox *m_case, *m_regex, *m_comments, *m_skipTags, *m_skipText, *m_atStart, *m_atEnd, *m_subdirs;
     QRadioButton *m_field[4], *m_lines[3];
     QLineEdit *m_dir, *m_filter;
-    class QPushButton *m_findFiles, *m_replFiles;
+    class QPushButton *m_findFiles, *m_replFiles, *m_stopFiles;
+    std::shared_ptr<std::atomic_bool> m_stop; // the running job's in files, which its worker watches
     QDialog *m_results = nullptr;
     QTreeWidget *m_tree = nullptr;
     QLabel *m_summary = nullptr;

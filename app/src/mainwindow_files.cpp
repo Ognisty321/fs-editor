@@ -28,6 +28,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -49,11 +50,30 @@
 
 namespace {
 const QStringList kSubsExt = {"ass", "ssa", "srt", "sub", "mpl", "tmp", "txt", "ttxt", "vtt"};
-bool isKeyframesFile(const QString &path) {
+// The start of a .txt or .log file, which can be timecodes and keyframes as well as subtitles
+// (Aegisub's Project::LoadList), in lower case; empty for any other file.
+QByteArray textHead(const QString &path) {
+    const QString ext = QFileInfo(path).suffix().toLower();
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return false;
-    const QByteArray head = f.read(64).toLower();
-    return head.contains("keyframe format") || head.startsWith("# xvid") || head.startsWith("# ffindex");
+    if ((ext != "txt" && ext != "log") || !f.open(QIODevice::ReadOnly)) return {};
+    QByteArray head = f.read(64).toLower();
+    if (head.startsWith("\xef\xbb\xbf")) head.remove(0, 3);
+    return head;
+}
+bool isTimecodesFile(const QString &path) {
+    const QByteArray head = textHead(path);
+    if (head.startsWith("# timecode format v")) return true;
+    // v1 without its header: "Assume 23.976"; a sentence in plain text can begin so as well
+    const QByteArray fps = head.startsWith("assume ") ? head.mid(7).trimmed() : QByteArray();
+    return !fps.isEmpty() && fps[0] >= '0' && fps[0] <= '9';
+}
+// the headers fs-core's keyframes.rs reads, and FFMS2's, for the reason it is refused with
+bool isKeyframesFile(const QString &path) {
+    const QByteArray head = textHead(path);
+    for (const char *h : {"# keyframe format", "# xvid 2pass", "# ffmpeg 2-pass", "# avconv 2-pass", "##map version",
+                          "#options:", "# wwxd log file", "# ffindex"})
+        if (head.startsWith(h)) return true;
+    return false;
 }
 } // namespace
 
@@ -104,36 +124,62 @@ void MainWindow::removeTemporary() {
         {tr("Compiled automation scripts"), cache + "/auto4cache"},
         {tr("Backups of files replaced in"), appData + "/ReplaceBackup"}};
     auto *done = new QLabel(&d);
-    // the files in dir and below, all or those last changed before the date; how many went
-    const auto removeIn = [before](const QString &dir, bool older) {
-        int n = 0;
+    // the files in dir and below, all or those last changed before the date
+    const auto filesIn = [before](const QString &dir, bool older) {
+        QFileInfoList files;
         for (QDirIterator it(dir, QDir::Files, QDirIterator::Subdirectories); it.hasNext();) {
             const QFileInfo f(it.next());
-            if (!older || f.lastModified().date() < before->date()) n += QFile::remove(f.filePath());
+            // (the lock tells a running program from one that crashed: it is not left over)
+            if (f.fileName() != "running.lock" && (!older || f.lastModified().date() < before->date())) files << f;
         }
-        return n;
+        return files;
     };
-    const auto report = [done](int n) { done->setText(tr("Files removed: %1").arg(n)); };
     const auto sure = [&d](const QString &what) {
-        return QMessageBox::question(&d, tr("Remove temporary files"), what) == QMessageBox::Yes;
+        return QMessageBox::question(&d, tr("Remove temporary files"), what, QMessageBox::Yes | QMessageBox::No,
+                                     QMessageBox::No) == QMessageBox::Yes;
     };
-    auto *everything = new QHBoxLayout;
-    v->addLayout(everything);
+    struct Kind {
+        QString name, dir;
+        QGroupBox *box;
+        QList<QPushButton *> buttons;
+    };
+    std::vector<Kind> boxes;
     auto *allButton = new QPushButton(tr("Remove all files"), &d);
     auto *allOlder = new QPushButton(tr("Remove all older files"), &d);
-    everything->addWidget(allButton);
-    everything->addWidget(allOlder);
-    connect(allButton, &QPushButton::clicked, &d, [=] {
-        if (!sure(tr("Remove every autosave, index, compiled script and backup file?"))) return;
+    // how much there is of each kind, in its title
+    const auto count = [&] {
+        qsizetype total = 0;
+        for (const Kind &k : boxes) {
+            const auto files = filesIn(k.dir, false);
+            qint64 bytes = 0;
+            for (const QFileInfo &f : files) bytes += f.size();
+            k.box->setTitle(QString("%1 (%2, %3)").arg(k.name, QLocale().toString(files.size()),
+                                                       QLocale().formattedDataSize(bytes)));
+            for (auto *b : k.buttons) b->setEnabled(!files.isEmpty());
+            total += files.size();
+        }
+        for (auto *b : {allButton, allOlder}) b->setEnabled(total > 0);
+    };
+    const auto remove = [&, done](const QFileInfoList &files) {
         int n = 0;
-        for (const auto &[name, dir] : kinds) n += removeIn(dir, false);
-        report(n);
+        for (const QFileInfo &f : files) n += QFile::remove(f.filePath());
+        done->setText(tr("Files removed: %1").arg(n));
+        count();
+    };
+    const auto removeOlder = [&](const QFileInfoList &files) {
+        if (files.isEmpty() || sure(tr("Remove the files last changed before %2 (%1 in all)?")
+                                        .arg(QLocale().toString(files.size()), QLocale().toString(before->date(), QLocale::ShortFormat))))
+            remove(files);
+    };
+    const auto everywhere = [&](bool older) {
+        QFileInfoList files;
+        for (const Kind &k : boxes) files << filesIn(k.dir, older);
+        return files;
+    };
+    connect(allButton, &QPushButton::clicked, &d, [&] {
+        if (sure(tr("Remove every autosave, index, compiled script and backup file?"))) remove(everywhere(false));
     });
-    connect(allOlder, &QPushButton::clicked, &d, [=] {
-        int n = 0;
-        for (const auto &[name, dir] : kinds) n += removeIn(dir, true);
-        report(n);
-    });
+    connect(allOlder, &QPushButton::clicked, &d, [&] { removeOlder(everywhere(true)); });
     for (const auto &[name, dir] : kinds) {
         auto *box = new QGroupBox(name, &d);
         box->setToolTip(QDir::toNativeSeparators(dir));
@@ -142,22 +188,29 @@ void MainWindow::removeTemporary() {
         auto *all = new QPushButton(tr("Remove all"), box);
         auto *older = new QPushButton(tr("Remove older"), box);
         for (auto *b : {picked, all, older}) h->addWidget(b);
-        connect(picked, &QPushButton::clicked, &d, [&d, dir, report] {
-            int n = 0;
-            for (const QString &f : QFileDialog::getOpenFileNames(&d, tr("Choose files to remove"), dir)) n += QFile::remove(f);
-            report(n);
+        connect(picked, &QPushButton::clicked, &d, [&, dir] {
+            QFileInfoList files;
+            for (const QString &f : QFileDialog::getOpenFileNames(&d, tr("Choose files to remove"), dir)) files << QFileInfo(f);
+            if (!files.isEmpty()) remove(files);
         });
-        connect(all, &QPushButton::clicked, &d, [=] {
-            if (sure(tr("Remove every file in\n%1?").arg(QDir::toNativeSeparators(dir)))) report(removeIn(dir, false));
+        connect(all, &QPushButton::clicked, &d, [&, dir] {
+            if (sure(tr("Remove every file in\n%1?").arg(QDir::toNativeSeparators(dir)))) remove(filesIn(dir, false));
         });
-        connect(older, &QPushButton::clicked, &d, [=] { report(removeIn(dir, true)); });
+        connect(older, &QPushButton::clicked, &d, [&, dir] { removeOlder(filesIn(dir, true)); });
         v->addWidget(box);
+        boxes.push_back({name, dir, box, {picked, all, older}});
     }
+    count();
     v->addWidget(done);
+    auto *bottom = new QHBoxLayout;
+    v->addLayout(bottom);
+    bottom->addWidget(allButton);
+    bottom->addWidget(allOlder);
+    bottom->addStretch();
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Close, &d);
     bb->button(QDialogButtonBox::Close)->setDefault(true); // Enter never removes files
     connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-    v->addWidget(bb);
+    bottom->addWidget(bb);
     d.exec();
 }
 
@@ -166,7 +219,7 @@ static QString sameNamed(const QString &path, const QStringList &exts) {
     const QFileInfo fi(path);
     for (const QFileInfo &f : fi.dir().entryInfoList(QDir::Files, QDir::Name))
         if (f.completeBaseName().compare(fi.completeBaseName(), Qt::CaseInsensitive) == 0 &&
-            exts.contains(f.suffix().toLower()) && f != fi && !(f.suffix().toLower() == "txt" && isKeyframesFile(f.filePath())))
+            exts.contains(f.suffix().toLower()) && f != fi && !isTimecodesFile(f.filePath()) && !isKeyframesFile(f.filePath()))
             return f.filePath();
     return {};
 }
@@ -179,7 +232,7 @@ void MainWindow::openFile(const QString &path, const QString &encoding) {
         // Kainote: the subtitles named like the video, offered unless they are the tab's already
         if (const QString subs = m_openingPairs ? QString() : sameNamed(path, kSubsExt);
             !subs.isEmpty() && QFileInfo(subs) != QFileInfo(current()->path()) &&
-            confirm(tr("Load subtitles named \"%1\"?").arg(QFileInfo(subs).fileName())) &&
+            confirm(tr("Load subtitles named \"%1\"?").arg(QFileInfo(subs).fileName()), true) &&
             (untouched(current()) || maybeSave(current())) && current()->openSubs(subs))
             addRecent("subs", subs);
         // like Kainote: an empty tab offers the subtitles stored in the video
@@ -191,7 +244,9 @@ void MainWindow::openFile(const QString &path, const QString &encoding) {
         updateActions();
     } else if (kAudioExt.contains(ext)) {
         current()->openAudio(path);
-    } else if (ext == "txt" && isKeyframesFile(path)) {
+    } else if (isTimecodesFile(path)) {
+        current()->openTimecodes(path); // with a video still being indexed, once it is open
+    } else if (isKeyframesFile(path)) {
         current()->openKeyframes(path);
     } else {
         // plain text, as Aegisub imports it, asks how its actors and comments are marked
@@ -220,14 +275,14 @@ void MainWindow::openFile(const QString &path, const QString &encoding) {
             !video.isEmpty() && tab->video()->wanted().isEmpty() && tab->s().project_value("Video File").empty() &&
             (fsb::is_media_script(fs::Utf8(video))
                  ? tab->trustScripts({video})
-                 : confirm(tr("Load the video from the folder: \"%1\"?").arg(QFileInfo(video).fileName()))))
+                 : confirm(tr("Load the video from the folder: \"%1\"?").arg(QFileInfo(video).fileName()), true)))
             tab->openVideo(video);
         updateActions();
     }
 }
 
 // Kainote's: files opened together pair subtitles with videos in name order, each pair in its own
-// tab; audio and keyframes go to the last one.
+// tab; audio, timecodes and keyframes go to the last one.
 void MainWindow::openFiles(QStringList files) {
     if (files.size() == 1) return openFile(files.front());
     const QScopedValueRollback pairing(m_openingPairs, true);
@@ -239,7 +294,7 @@ void MainWindow::openFiles(QStringList files) {
     for (const QString &f : std::as_const(files)) {
         const QString ext = QFileInfo(f).suffix().toLower();
         if (kVideoExt.contains(ext)) videos << f;
-        else if (kAudioExt.contains(ext) || (ext == "txt" && isKeyframesFile(f))) other << f;
+        else if (kAudioExt.contains(ext) || isTimecodesFile(f) || isKeyframesFile(f)) other << f;
         else subs << f;
     }
     TabPanel *last = nullptr; // the tab filled last: its video may still be loading
@@ -286,13 +341,15 @@ QMenu *MainWindow::recentMenu(const QString &kind) {
     return m;
 }
 
+bool MainWindow::busy() const { return QApplication::activeModalWidget() || m_scriptsRunning; }
+
 void MainWindow::checkDisk(TabPanel *t) {
     if (!t || t->path().isEmpty() || m_checkingDisk) return;
     const QFileInfo fi(t->path());
     if (!fi.exists() || fi.lastModified() == t->diskTime()) return;
     // Not under a dialog or a running script: they hold rows and styles of the file as it is,
     // and a macro's result would go over the lines read again. Asked once they are done.
-    if (QApplication::activeModalWidget() || m_scriptsRunning) {
+    if (busy()) {
         if (!m_diskRetry) {
             m_diskRetry = true;
             QTimer::singleShot(500, this, [this] {
@@ -308,7 +365,8 @@ void MainWindow::checkDisk(TabPanel *t) {
         this, tr("File changed"),
         (t->modified() ? tr("%1 was changed by another program. Read it again, losing the changes made here?")
                        : tr("%1 was changed by another program. Read it again?"))
-            .arg(fi.fileName()));
+            .arg(fi.fileName()),
+        QMessageBox::Yes | QMessageBox::No, t->modified() ? QMessageBox::No : QMessageBox::Yes);
     m_checkingDisk = false;
     if (r == QMessageBox::Yes) t->openSubs(t->path());
     updateActions();
@@ -328,7 +386,8 @@ void MainWindow::rereadChanged() {
 bool MainWindow::autosaveTabs(bool wait) {
     QDir().mkpath(autosaveDir());
     const QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd-HH-mm-ss");
-    QSet<QString> used; // two untitled tabs in the same second must not share a file
+    // two untitled tabs in the same second must not share a file, nor this one and a worker's
+    QSet<QString> used = m_autosaving;
     bool any = false;
     // the current tab last: after a panic in it, the others are written before it can fail again
     auto all = tabs();
@@ -336,27 +395,33 @@ bool MainWindow::autosaveTabs(bool wait) {
     for (auto *t : all) {
         const quint64 gen = t->s().generation();
         if (!t->modified() || t->property("autosaved").toULongLong() == gen) continue;
+        // a worker has it, but after a crash it may not get to the end: written here once more
+        if (!wait && t->property("autosaving").toULongLong() == gen) continue;
         const QString base = t->path().isEmpty() ? tr("Untitled") : QFileInfo(t->path()).completeBaseName();
-        QString name = base;
-        for (int k = 2; used.contains(name); ++k) name = QString("%1 (%2)").arg(base).arg(k);
-        used.insert(name);
-        const QString path = autosaveDir() + "/" + name + "." + stamp + ".AUTOSAVE.ass";
+        const auto file = [&stamp](const QString &name) { return autosaveDir() + "/" + name + "." + stamp + ".AUTOSAVE.ass"; };
+        QString path = file(base);
+        for (int k = 2; used.contains(path); ++k) path = file(QString("%1 (%2)").arg(base).arg(k));
+        used.insert(path);
         // the file it is a copy of, for Save once it is recovered
         if (QFile from(path + ".from"); !t->path().isEmpty() && from.open(QIODevice::WriteOnly))
             from.write(t->path().toUtf8());
         if (!wait) {
             // the timer's: serialised and written on a worker so a big file does not stall typing;
-            // marked now so the next tick skips it, unmarked if the write fails
-            const QVariant was = t->property("autosaved");
-            t->setProperty("autosaved", gen);
+            // the next tick skips it, and it counts as saved once it is
+            t->setProperty("autosaving", gen);
+            m_autosaving.insert(path);
             auto backup = std::make_shared<rust::Box<fsb::Backup>>(t->s().backup());
             auto *watch = new QFutureWatcher<QString>(this);
-            connect(watch, &QFutureWatcher<QString>::finished, this, [this, watch, tab = QPointer(t), gen, was] {
+            connect(watch, &QFutureWatcher<QString>::finished, this, [this, watch, tab = QPointer(t), gen, path] {
                 watch->deleteLater();
+                m_autosaving.remove(path);
                 const QString err = watch->result();
-                if (err.isEmpty()) return;
-                if (tab && tab->property("autosaved").toULongLong() == gen) tab->setProperty("autosaved", was);
-                status(err);
+                // (not when the tab has other subtitles by now, or a newer copy under way)
+                if (tab && tab->property("autosaving").toULongLong() == gen) {
+                    tab->setProperty("autosaving", QVariant());
+                    if (err.isEmpty()) tab->setProperty("autosaved", gen);
+                }
+                if (!err.isEmpty()) status(err);
             });
             watch->setFuture(QtConcurrent::run([backup, path]() -> QString {
                 try {
@@ -506,8 +571,12 @@ void MainWindow::openSessionFile(const QString &path) {
     // further session, which could name this one again. An entry left out keeps its place empty,
     // for the number of the one in front.
     QStringList files = o["files"].toVariant().toStringList(), scripts;
-    for (QString &file : files) {
+    for (QString &file : files)
         if (QFileInfo(file).suffix().compare("fses", Qt::CaseInsensitive) == 0) file.clear();
+    if (!current()->trustShares(files, path, true))
+        for (QString &file : files)
+            if (const QString at = TabPanel::share(file); !at.isEmpty() && at != TabPanel::share(path)) file.clear();
+    for (const QString &file : std::as_const(files)) {
         if (fsb::is_media_script(fs::Utf8(file)) && QFileInfo::exists(file)) scripts << file;
     }
     if (!current()->trustScripts(scripts, true))
@@ -517,10 +586,11 @@ void MainWindow::openSessionFile(const QString &path) {
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *e) {
-    if (e->mimeData()->hasUrls()) e->acceptProposedAction();
+    if (e->mimeData()->hasUrls() && !busy()) e->acceptProposedAction();
 }
 
 void MainWindow::dropEvent(QDropEvent *e) {
+    if (busy()) return e->ignore(); // a dialog or a script may have begun since the drag came in
     QStringList files;
     for (const QUrl &u : e->mimeData()->urls())
         if (u.isLocalFile()) files << u.toLocalFile();

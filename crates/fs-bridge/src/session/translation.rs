@@ -61,7 +61,7 @@ impl Session {
         })
     }
 
-    pub fn tl_shift(&mut self, first: usize, count: usize, op: u8) {
+    pub fn tl_shift_rows(&mut self, rows: &[usize], op: u8) {
         use tlmode::Shift::*;
         let ops = [
             DeleteTranslation,
@@ -74,7 +74,7 @@ impl Session {
         let Some(&op) = ops.get(op as usize) else {
             return;
         };
-        self.edit("Move translation", |d| tlmode::shift(d, first, count, op));
+        self.edit("Move translation", |d| tlmode::shift_rows(d, rows, op));
     }
 }
 
@@ -182,6 +182,26 @@ mod tests {
         s.remove_tree(2);
         assert_eq!(s.row_count(), 3);
         assert_eq!(s.row(2).markers, "");
+    }
+
+    /// Pasting into a script without a translation turns the mode on in the same undo step, and
+    /// so do the moves of a selection with gaps.
+    #[test]
+    fn paste_and_shift_are_one_undo_step() {
+        let mut s = session(ASS);
+        assert_eq!(s.paste_translation(0, "a\r\nb\r\nc\r\nd\r\n"), 4);
+        let texts =
+            |s: &Session| -> Vec<String> { (0..s.row_count()).map(|i| s.row(i).text).collect() };
+        assert!(s.file_info().tl_mode);
+        assert_eq!(texts(&s), ["a", "b", "c", "d"]);
+        assert_eq!(s.row(3).original, "");
+        s.tl_shift_rows(&[0, 2], 0);
+        assert_eq!(texts(&s), ["b", "d", ""]);
+        s.undo();
+        assert_eq!(texts(&s), ["a", "b", "c", "d"]);
+        s.undo();
+        assert!(!s.file_info().tl_mode);
+        assert_eq!(s.row_count(), 3);
     }
 
     #[test]

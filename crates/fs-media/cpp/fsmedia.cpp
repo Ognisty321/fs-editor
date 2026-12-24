@@ -25,6 +25,7 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/display.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -77,7 +78,7 @@ auto guarded(const std::filesystem::path &file, F &&f) {
     } catch (const MediaError &) {
         throw;
     } catch (const std::exception &e) {
-        throw MediaError(file.filename().string() + ": " + e.what());
+        throw MediaError(script::utf8(file.filename()) + ": " + e.what());
     }
 }
 
@@ -147,7 +148,7 @@ std::vector<std::pair<std::string, std::vector<uint8_t>>> attached_fonts(const s
     std::vector<std::pair<std::string, std::vector<uint8_t>>> out;
     AVFormatContext *ctx = nullptr;
     if (avformat_open_input(&ctx, reinterpret_cast<const char *>(file.u8string().c_str()), nullptr, nullptr) < 0)
-        throw MediaError("cannot open " + file.filename().string());
+        throw MediaError("cannot open " + script::utf8(file.filename()));
     for (unsigned i = 0; i < ctx->nb_streams; ++i) {
         const AVStream *st = ctx->streams[i];
         if (st->codecpar->codec_type != AVMEDIA_TYPE_ATTACHMENT || !st->codecpar->extradata)
@@ -172,7 +173,7 @@ std::vector<std::pair<std::string, std::vector<uint8_t>>> attached_fonts(const s
 std::vector<std::pair<int64_t, std::string>> chapters(const std::filesystem::path &file) {
     AVFormatContext *ctx = nullptr;
     if (avformat_open_input(&ctx, reinterpret_cast<const char *>(file.u8string().c_str()), nullptr, nullptr) < 0)
-        throw MediaError("cannot open " + file.filename().string());
+        throw MediaError("cannot open " + script::utf8(file.filename()));
     std::unique_ptr<AVFormatContext *, void (*)(AVFormatContext **)> guard(&ctx, avformat_close_input);
     std::vector<std::pair<int64_t, std::string>> out;
     for (unsigned i = 0; i < ctx->nb_chapters; ++i) {
@@ -180,6 +181,9 @@ std::vector<std::pair<int64_t, std::string>> chapters(const std::filesystem::pat
         const AVDictionaryEntry *title = av_dict_get(ch->metadata, "title", nullptr, 0);
         out.emplace_back(av_rescale_q(ch->start, ch->time_base, AVRational{1, 1000}), title ? title->value : "");
     }
+    if (const int64_t start = out.empty() ? 0 : VideoSource::container_start_ms(file))
+        for (auto &c : out)
+            c.first = std::max<int64_t>(0, c.first - start);
     std::ranges::stable_sort(out, {}, [](const auto &c) { return c.first; });
     return out;
 }
@@ -566,7 +570,7 @@ std::string subtitle_packets(const std::filesystem::path &file, int index, std::
     } reads{progress};
     AVFormatContext *ctx = avformat_alloc_context();
     if (!ctx)
-        throw MediaError("cannot open " + file.filename().string());
+        throw MediaError("cannot open " + script::utf8(file.filename()));
     ctx->interrupt_callback = {[](void *opaque) -> int {
                                    auto &r = *static_cast<Reads *>(opaque);
                                    if (r.on && !r.stop && r.progress && r.count++ % 64 == 0 && r.ctx->pb)
@@ -575,7 +579,7 @@ std::string subtitle_packets(const std::filesystem::path &file, int index, std::
                                },
                                &reads};
     if (avformat_open_input(&ctx, reinterpret_cast<const char *>(url.c_str()), nullptr, nullptr) < 0)
-        throw MediaError("cannot open " + file.filename().string());
+        throw MediaError("cannot open " + script::utf8(file.filename()));
     std::unique_ptr<AVFormatContext *, void (*)(AVFormatContext **)> guard(&ctx, avformat_close_input);
     if (avformat_find_stream_info(ctx, nullptr) < 0 || index < 0 || unsigned(index) >= ctx->nb_streams ||
         ctx->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE)
@@ -584,6 +588,12 @@ std::string subtitle_packets(const std::filesystem::path &file, int index, std::
     const auto *x = st->codecpar->extradata;
     std::string header(x ? reinterpret_cast<const char *>(x) : "", x ? size_t(st->codecpar->extradata_size) : 0);
     const AVRational ms{1, 1000};
+    // the packets have the container's times, the editor counts from the video's first frame
+    const auto from_first_frame = [&] {
+        if (const int64_t start = out.empty() ? 0 : VideoSource::container_start_ms(file))
+            for (SubPacket &p : out)
+                p.start_ms -= start;
+    };
 
     // text as the blocks hold it: FFmpeg takes WebVTT's apart and puts it together again
     const AVCodecID codec = st->codecpar->codec_id;
@@ -614,6 +624,7 @@ std::string subtitle_packets(const std::filesystem::path &file, int index, std::
                     for (auto &b : mkv.blocks(progress))
                         out.push_back(SubPacket{av_rescale_q(b.pts, st->time_base, ms),
                                                 av_rescale_q(b.duration, st->time_base, ms), std::move(b.data)});
+                    from_first_frame();
                     return header;
                 }
             } catch (const MatroskaIndex::NotThis &) {
@@ -643,6 +654,7 @@ std::string subtitle_packets(const std::filesystem::path &file, int index, std::
     reads.on = false;
     if (reads.stop)
         throw MediaError("reading the subtitles canceled");
+    from_first_frame();
     return header;
 }
 
@@ -710,6 +722,60 @@ AVRational guess_rate(const std::vector<int64_t> &pts, AVRational fps, AVRationa
 
 } // namespace
 
+namespace {
+
+// A stream's orientation as BestSource has it in its video properties: flipped upside down first,
+// then turned clockwise by the degrees.
+std::pair<bool, int> orientation(const AVCodecParameters *par) {
+    const AVPacketSideData *sd =
+        av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    int32_t m[9];
+    if (!sd || sd->size < sizeof m)
+        return {false, 0};
+    std::memcpy(m, sd->data, sizeof m);
+    const int64_t det = int64_t(m[0]) * m[4] - int64_t(m[1]) * m[3];
+    if (det == 0)
+        return {false, 0};
+    if (det < 0)
+        av_display_matrix_flip(m, 0, 1);
+    // counterclockwise, and before the flip where there is one
+    const int turn = int(std::lround(av_display_rotation_get(m)));
+    return {det < 0, det < 0 ? turn : -turn};
+}
+
+// The `w` x `h` RGBA picture `in`, flipped upside down and then turned clockwise.
+void upright(const uint8_t *in, int w, int h, bool flip, int rotation, uint8_t *out) {
+    // where the first pixel shown is in `in`, and how far the next one right and down lies, in pixels
+    ptrdiff_t at = flip ? ptrdiff_t(h - 1) * w : 0;
+    const ptrdiff_t line = flip ? -ptrdiff_t(w) : w, last = line * (h - 1);
+    ptrdiff_t right = 1, down = line;
+    if (rotation == 90) {
+        at += last;
+        right = -line;
+        down = 1;
+    } else if (rotation == 180) {
+        at += last + w - 1;
+        right = -1;
+        down = -line;
+    } else if (rotation == 270) {
+        at += w - 1;
+        right = line;
+        down = -1;
+    }
+    const int ow = rotation % 180 ? h : w, oh = rotation % 180 ? w : h;
+    constexpr int tile = 32; // a turned row reads a pixel of each line: by tiles they stay in the cache
+    for (int ty = 0; ty < oh; ty += tile)
+        for (int tx = 0; tx < ow; tx += tile)
+            for (int y = ty; y < std::min(ty + tile, oh); ++y) {
+                const uint8_t *p = in + (at + y * down + tx * right) * 4;
+                uint8_t *o = out + (ptrdiff_t(y) * ow + tx) * 4;
+                for (int x = tx; x < std::min(tx + tile, ow); ++x, p += right * 4, o += 4)
+                    std::memcpy(o, p, 4);
+            }
+}
+
+} // namespace
+
 // Aegisub's FFMS2 way: the index is the packets' timestamps and keyframe flags, read without
 // decoding; a frame is found by seeking to the keyframe before it and decoding up to its timestamp.
 struct VideoSource::Packets {
@@ -763,14 +829,15 @@ struct VideoSource::Packets {
         avformat_close_input(&fmt);
     }
 
-    // The track's decoder; nullptr for a container whose packets are not a reliable index (AVI,
-    // MPEG-TS: missing or split timestamps) or a track BestSource would not open the same way.
-    static std::unique_ptr<Packets> open(const std::filesystem::path &file, int track) {
+    // The track's decoder; nullptr for a track BestSource would not open the same way or, unless
+    // `any` will do, a container whose packets are not a reliable index (AVI, MPEG-TS: missing or
+    // split timestamps).
+    static std::unique_ptr<Packets> open(const std::filesystem::path &file, int track, bool any = false) {
         auto p = std::make_unique<Packets>();
         if (avformat_open_input(&p->fmt, reinterpret_cast<const char *>(file.u8string().c_str()), nullptr, nullptr) < 0)
             return nullptr;
         const std::string_view format = p->fmt->iformat->name;
-        if ((format.find("matroska") == std::string_view::npos && !format.starts_with("mov")) ||
+        if ((!any && format.find("matroska") == std::string_view::npos && !format.starts_with("mov")) ||
             avformat_find_stream_info(p->fmt, nullptr) < 0)
             return nullptr;
         // BestSource's numbering: -1 the first video track, -2 the second...
@@ -801,7 +868,9 @@ struct VideoSource::Packets {
         std::vector<std::pair<int64_t, bool>> frames; // pts, keyframe; in decode order
         int64_t last = INT64_MIN;
         for (int64_t n = 0; av_read_frame(fmt, pkt) >= 0; ++n) {
-            if (pkt->stream_index == stream) {
+            // a frame outside the edit list of an MP4 (cut without re-encoding) is decoded for the
+            // ones after it and never shown
+            if (pkt->stream_index == stream && !(pkt->flags & AV_PKT_FLAG_DISCARD)) {
                 if (pkt->pts == AV_NOPTS_VALUE) {
                     av_packet_unref(pkt);
                     return false;
@@ -826,6 +895,33 @@ struct VideoSource::Packets {
         }
         if (pts.empty())
             return false;
+        seek_to(0);
+        return true;
+    }
+
+    // Leaves out the frames at the start that the decoder never gives (an open GOP's leading ones
+    // in a file cut there), as BestSource's index does; false when it gives none at all.
+    bool drop_unshown() {
+        if (!get(0))
+            return false;
+        if (at == 0)
+            return true;
+        seek_to(0);
+        int64_t first = INT64_MAX; // of a few: some decoders give their first frames out of order
+        for (int i = 0; i < 32 && decode_next(); ++i)
+            first = std::min(first, shown);
+        const int64_t gone = std::ranges::lower_bound(pts, first) - pts.begin();
+        if (gone == int64_t(pts.size()))
+            return false;
+        pts.erase(pts.begin(), pts.begin() + gone);
+        std::erase_if(keys, [&](int64_t k) { return k < gone; });
+        for (int64_t &k : keys)
+            k -= gone;
+        for (auto &[n, h] : held)
+            av_frame_free(&h.frame);
+        held.clear();
+        held_order.clear();
+        held_bytes = 0;
         seek_to(0);
         return true;
     }
@@ -885,11 +981,46 @@ struct VideoSource::Packets {
                     break;
             }
         }
-        // shortcut: a frame the decoder never outputs (an open GOP's leading frames at the start)
-        // shows the next one; the next open reads BestSource's index, which has no such frame
+        // shortcut: a frame the decoder never outputs shows the next one; the next open reads
+        // BestSource's index, which has no such frame
         return shown > pts[n] ? frame : nullptr;
     }
 };
+
+int64_t VideoSource::container_start_ms(const std::filesystem::path &file) {
+    if (script::kind_of(file) != script::Kind::None)
+        return 0;
+    const auto p = Packets::open(file, -1, true);
+    if (!p)
+        return 0;
+    const AVStream *st = p->fmt->streams[p->stream];
+    // a cover is no picture anything is timed to
+    if (st->disposition & AV_DISPOSITION_ATTACHED_PIC)
+        return 0;
+    // as BestSource, whose first frame it has to be: some H.264 comes out of order otherwise
+    if (p->dec->codec_id == AV_CODEC_ID_H264 && p->dec->has_b_frames)
+        p->dec->has_b_frames = 15;
+    if (!p->decode_next() || p->shown == AV_NOPTS_VALUE)
+        return 0;
+    return p->shown * 1000 * st->time_base.num / st->time_base.den;
+}
+
+void VideoSource::count_from_first_frame() {
+    start_ms_ = timestamps_.empty() ? 0 : timestamps_.front();
+    for (int64_t &t : timestamps_)
+        t -= start_ms_;
+}
+
+// How the picture lies in the file is told apart from it (phones write what the sensor gives), as
+// a flip and then a turn clockwise. Aegisub leaves angles other than quarter turns alone.
+void VideoSource::set_orientation(bool flip, int rotation) {
+    flip_ = flip;
+    rotation_ = rotation % 90 ? 0 : (rotation % 360 + 360) % 360;
+    if (rotation_ % 180) {
+        std::swap(info_.width, info_.height);
+        std::swap(info_.sar_num, info_.sar_den);
+    }
+}
 
 VideoSource::VideoSource(const std::filesystem::path &file, int track, const std::filesystem::path &cache_dir,
                          const Progress &progress) {
@@ -912,6 +1043,7 @@ VideoSource::VideoSource(const std::filesystem::path &file, int track, const std
         }
         timestamps_ = std::move(script_->timestamps);
         keyframes_ = std::move(script_->keyframes);
+        count_from_first_frame();
         return;
     }
     guarded(file, [&] {
@@ -920,7 +1052,7 @@ VideoSource::VideoSource(const std::filesystem::path &file, int track, const std
             auto index = cache;
             index += "." + std::to_string(p->stream) + ".bsindex"; // BestSource's own name for it
             std::error_code ec;
-            if (!std::filesystem::exists(index, ec) && p->scan(progress) && p->get(0)) {
+            if (!std::filesystem::exists(index, ec) && p->scan(progress) && p->drop_unshown() && p->get(0)) {
                 const AVStream *st = p->fmt->streams[p->stream];
                 const AVFrame *f = p->get(0);
                 info_.width = f->width;
@@ -949,6 +1081,9 @@ VideoSource::VideoSource(const std::filesystem::path &file, int track, const std
                 for (size_t n = 0; n < p->pts.size(); ++n)
                     timestamps_.push_back(p->pts[n] * 1000 * st->time_base.num / st->time_base.den);
                 keyframes_ = p->keys;
+                count_from_first_frame();
+                const auto [flip, rotation] = orientation(st->codecpar);
+                set_orientation(flip, rotation);
                 packets_ = std::move(p);
                 index_in_background(file, track, cache);
                 return 0;
@@ -976,6 +1111,8 @@ VideoSource::VideoSource(const std::filesystem::path &file, int track, const std
                 keyframes_.push_back(n);
             timestamps_.push_back(fi.PTS * 1000 * vp.TimeBase.Num / vp.TimeBase.Den);
         }
+        count_from_first_frame();
+        set_orientation(vp.FlipVertical, vp.Rotation);
         // matrix as the first frame reports it, unguessed (frame_rgba guesses by size when unset)
         std::unique_ptr<BestVideoFrame> f(bs_->GetFrame(0));
         if (f)
@@ -1013,7 +1150,8 @@ void VideoSource::index_in_background(const std::filesystem::path &file, int tra
             const auto &vp = bs->GetVideoProperties();
             bool same = vp.NumFrames == info_.num_frames;
             for (int64_t n = 0; same && n < vp.NumFrames; ++n)
-                same = bs->GetFrameInfo(n).PTS * 1000 * vp.TimeBase.Num / vp.TimeBase.Den == timestamps_[size_t(n)];
+                same = bs->GetFrameInfo(n).PTS * 1000 * vp.TimeBase.Num / vp.TimeBase.Den ==
+                       timestamps_[size_t(n)] + start_ms_;
             // shortcut: other frames than the packets showed stay with the packets until the next open,
             // which reads the exact index; frame numbers must not change under the open script
             if (!same || stop_)
@@ -1116,7 +1254,7 @@ FramePlanes VideoSource::planes(const AVFrame *frame, std::span<uint8_t> y, std:
     FramePlanes p;
     const auto format = static_cast<AVPixelFormat>(frame->format);
     const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(format);
-    if (!d || d->flags != AV_PIX_FMT_FLAG_PLANAR || d->nb_components != 3 || d->log2_chroma_w > 1 ||
+    if (flip_ || rotation_ || !d || d->flags != AV_PIX_FMT_FLAG_PLANAR || d->nb_components != 3 || d->log2_chroma_w > 1 ||
         d->log2_chroma_h > 1 || (frame->flags & AV_FRAME_FLAG_INTERLACED) || frame->width != info_.width ||
         frame->height != info_.height)
         return p;
@@ -1127,11 +1265,6 @@ FramePlanes VideoSource::planes(const AVFrame *frame, std::span<uint8_t> y, std:
         if (d->comp[i].plane != i || d->comp[i].step != bytes || d->comp[i].offset || d->comp[i].shift ||
             d->comp[i].depth != depth)
             return p;
-    // An HDR10 frame says what display it was mastered on, and swscale then maps its colours from
-    // that display's black level and gamut to the plain ones of the frame convert() gives it (a
-    // 3D LUT, 40 ms a 4K frame). Such a frame keeps the picture it has had, on the CPU.
-    if (av_frame_get_side_data(frame, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA))
-        return p;
     int cs, range;
     colour(frame, cs, range);
     switch (cs) { // the ones swscale converts (sws_test_colorspace)
@@ -1190,8 +1323,14 @@ FramePlanes VideoSource::planes(const AVFrame *frame, std::span<uint8_t> y, std:
 }
 
 void VideoSource::convert(const AVFrame *frame, std::span<uint8_t> out, int64_t n) {
-    const int w = info_.width, h = info_.height;
+    const bool lies = flip_ || rotation_;
+    const int w = rotation_ % 180 ? info_.height : info_.width, h = rotation_ % 180 ? info_.width : info_.height;
+    if (lies)
+        lying_.resize(size_t(w) * size_t(h) * 4);
     AVFrame *src = av_frame_clone(frame);
+    // an HDR10 frame says what display it was mastered on, and swscale would map its colours from
+    // that one's black level and gamut (a 3D LUT, 40 ms a 4K frame)
+    av_frame_side_data_free(&src->side_data, &src->nb_side_data);
     int cs, range;
     colour(frame, cs, range);
     src->colorspace = static_cast<AVColorSpace>(cs);
@@ -1206,7 +1345,10 @@ void VideoSource::convert(const AVFrame *frame, std::span<uint8_t> out, int64_t 
     // no gamut/transfer conversion: the editor shows the video as encoded
     dst->color_primaries = src->color_primaries;
     dst->color_trc = src->color_trc;
-    av_image_fill_arrays(dst->data, dst->linesize, out.data(), AV_PIX_FMT_RGBA, w, h, 1);
+    // the fields of an interlaced frame are converted apart, into the same lines: swscale refuses
+    // to make a progressive frame of one
+    dst->flags |= src->flags & (AV_FRAME_FLAG_INTERLACED | AV_FRAME_FLAG_TOP_FIELD_FIRST);
+    av_image_fill_arrays(dst->data, dst->linesize, lies ? lying_.data() : out.data(), AV_PIX_FMT_RGBA, w, h, 1);
 
     if (!sws_) {
         sws_ = sws_alloc_context();
@@ -1218,6 +1360,8 @@ void VideoSource::convert(const AVFrame *frame, std::span<uint8_t> out, int64_t 
     av_frame_free(&src);
     if (r < 0)
         throw MediaError("swscale failed on frame " + std::to_string(n));
+    if (lies)
+        upright(lying_.data(), w, h, flip_, rotation_, out.data());
 }
 
 // ---------------------------------------------------------------------------

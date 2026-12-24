@@ -155,7 +155,11 @@ pub fn line_projection(v: &Visual, at: [f64; 2], storage_height: f64) -> [f64; 1
 }
 
 pub fn of_event(doc: &Document, ev: &Event) -> Visual {
-    let line = Line::parse(&ev.text);
+    of_line(doc, ev, &Line::parse(&ev.text))
+}
+
+/// [`of_event`] of the event with `line` for its text.
+pub fn of_line(doc: &Document, ev: &Event, line: &Line) -> Visual {
     let style = doc.style(&ev.style);
     let f = |name: &str, i: usize| line.first_tag(name).and_then(|t| t.arg_f64(i));
     let align = f("an", 0)

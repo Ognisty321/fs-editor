@@ -36,7 +36,7 @@ void MainWindow::buildVideoMenu(Menus &menus) {
     auto tab = [this] { return current(); };
 
     auto *video = menus.video = barMenu(tr("&Video"));
-    add("openVideo", tr("Open video"), QKeySequence("Ctrl+Shift+O"), video, [=, this] {
+    add("openVideo", tr("Open video..."), QKeySequence("Ctrl+Shift+O"), video, [=, this] {
         const QString f = QFileDialog::getOpenFileName(
             this, tr("Open video"), QFileInfo(tab()->path()).absolutePath(),
             tr("Video (%1);;All files (*)").arg("*." + kVideoExt.join(" *.")));
@@ -46,7 +46,7 @@ void MainWindow::buildVideoMenu(Menus &menus) {
     // Aegisub's video/close: the file stays where it is (Remove video recycles it)
     add("closeVideo", tr("Close video"), {}, video, [=] { tab()->closeVideo(); });
     add("playVideoLine", tr("Play the current line"), {}, video, [=] { tab()->playLine(tab()->active()); });
-    add("openKeyframes", tr("Open keyframes"), {}, video, [=, this] {
+    add("openKeyframes", tr("Open keyframes..."), {}, video, [=, this] {
         const QString f = QFileDialog::getOpenFileName(this, tr("Open keyframes"), QFileInfo(tab()->path()).absolutePath(),
                                                        tr("Keyframes (*.txt *.log);;All files (*)"));
         if (!f.isEmpty()) tab()->openKeyframes(f);
@@ -70,7 +70,6 @@ void MainWindow::buildVideoMenu(Menus &menus) {
     });
     // Aegisub's timecodes: override the video's frame times (VFR typesetting on a CFR encode)
     add("openTimecodes", tr("Open timecodes..."), {}, video, [=, this] {
-        if (!tab()->video()->hasVideo()) return status(tr("Open a video first"));
         const QString f = QFileDialog::getOpenFileName(this, tr("Open timecodes"), QFileInfo(tab()->path()).absolutePath(),
                                                        tr("Timecodes (*.txt);;All files (*)"));
         if (!f.isEmpty()) tab()->openTimecodes(f);
@@ -92,7 +91,7 @@ void MainWindow::buildVideoMenu(Menus &menus) {
         tab()->openTimecodes({});
         updateActions();
     });
-    add("openDummy", tr("Open dummy video"), {}, video, [=, this] {
+    add("openDummy", tr("Open dummy video..."), {}, video, [=, this] {
         QDialog d(this);
         d.setWindowTitle(tr("Dummy video"));
         auto *f = new QFormLayout(&d);
@@ -294,7 +293,7 @@ void MainWindow::buildVideoMenu(Menus &menus) {
         QSettings().setValue("video/overscan", on);
         for (auto *t : tabs()) t->video()->view()->updateOverlay();
     });
-    add("videoDetails", tr("Video details..."), {}, video, [=, this] {
+    add("videoDetails", tr("Video details"), {}, video, [=, this] {
         auto *v = tab()->video();
         if (!v->hasVideo()) return;
         const fsb::VideoInfo i = v->info();

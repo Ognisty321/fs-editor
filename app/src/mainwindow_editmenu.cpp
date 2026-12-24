@@ -40,15 +40,15 @@ void MainWindow::buildEditMenu(Menus &menus) {
         if (!m_find) m_find = new FindDialog(this);
         return m_find;
     };
-    add("findReplace", tr("Find and replace"), QKeySequence("Ctrl+H"), edit, [=] { findDlg()->showTab(1); });
-    add("find", tr("Find"), QKeySequence("Ctrl+F"), edit, [=] { findDlg()->showTab(0); });
+    add("findReplace", tr("Find and replace..."), QKeySequence("Ctrl+H"), edit, [=] { findDlg()->showTab(1); });
+    add("find", tr("Find..."), QKeySequence("Ctrl+F"), edit, [=] { findDlg()->showTab(0); });
     add("findNext", tr("Find next"), QKeySequence("F3"), edit, [=, this] {
         if (m_find) m_find->findNext();
         else findDlg()->showTab(0);
     });
     add("correctErrors", tr("Correct minor errors..."), {}, edit, [this] { correctErrors(); });
     edit->addSeparator();
-    const QString sortNames[] = {tr("Start time"), tr("End time"), tr("Styles"), tr("Actor"), tr("Effect"), tr("Layer")};
+    const QString sortNames[] = {tr("Start time"), tr("End time"), tr("Style"), tr("Actor"), tr("Effect"), tr("Layer")};
     for (bool selected : {false, true}) {
         auto *sm = subMenu(edit, selected ? tr("Sort selected lines") : tr("Sort all lines"));
         for (int k = 0; k < 6; ++k)
@@ -57,7 +57,7 @@ void MainWindow::buildEditMenu(Menus &menus) {
                 tab()->reselect(); // the same lines, where the sort put them
             });
     }
-    add("selectLines", tr("Select lines"), {}, edit, [this] { SelectLinesDialog(this).exec(); });
+    add("selectLines", tr("Select lines..."), {}, edit, [this] { SelectLinesDialog(this).exec(); });
     edit->addSeparator();
     // Line commands from the Kainote global hotkey table.
     auto *lines = menus.lines = subMenu(edit, tr("Lines"));
@@ -76,9 +76,9 @@ void MainWindow::buildEditMenu(Menus &menus) {
         add(insertIds[k], tr(insertNames[k]), {}, insert, [=] { tab()->grid()->insertRow(k % 2, k / 2); });
     add("swapLines", tr("Swap lines"), {}, lines, [=] { tab()->grid()->swapRows(); });
     // Aegisub's grid/move/up|down and their keys
-    add("moveLinesUp", tr("Move lines up"), QKeySequence("Alt+Up"), lines, [=] { tab()->grid()->moveSelection(-1); });
+    add("moveLinesUp", tr("Move lines up"), QKeySequence("Alt+Up"), lines, [=] { tab()->grid()->moveShown(-1); });
     add("moveLinesDown", tr("Move lines down"), QKeySequence("Alt+Down"), lines,
-        [=] { tab()->grid()->moveSelection(1); });
+        [=] { tab()->grid()->moveShown(1); });
     const char *joinNames[] = {QT_TR_NOOP("Join lines"), QT_TR_NOOP("Join and keep first"),
                                QT_TR_NOOP("Join and keep last"), QT_TR_NOOP("Join as karaoke")};
     const char *joinIds[] = {"joinLines", "joinKeepFirst", "joinKeepLast", "joinKaraoke"};
@@ -109,12 +109,14 @@ void MainWindow::buildEditMenu(Menus &menus) {
         if (text.isEmpty() || tab()->active() < 0) return;
         const int fields = chooseFields(this);
         if (fields <= 0) return;
+        // only lines the grid shows: the ones its filter or a folded tree hides keep their fields
+        const Grid *grid = tab()->grid();
         std::vector<size_t> rows = tab()->selection();
+        std::erase_if(rows, [grid](size_t r) { return !grid->shown(r); });
         if (rows.size() < 2) {
-            rows.clear();
-            for (size_t r = size_t(tab()->active()); r < tab()->s().row_count(); ++r) rows.push_back(r);
+            rows = grid->visibleRows();
+            std::erase_if(rows, [from = size_t(tab()->active())](size_t r) { return r < from; });
         }
-        std::sort(rows.begin(), rows.end());
         const auto done = fs::vec(tab()->s().paste_over(fs::slice(rows), fs::Utf8(text), uint16_t(fields)));
         tab()->changed();
         if (!done.empty()) tab()->setSelection(done, int(done.front()));
@@ -140,12 +142,17 @@ void MainWindow::buildEditMenu(Menus &menus) {
         }
         QApplication::clipboard()->setText(out.join('\n'));
     });
-    add("prevLine", tr("Previous line"), QKeySequence("Ctrl+Up"), lines, [=] { tab()->setActive(tab()->active() - 1); });
-    add("nextLine", tr("Next line"), QKeySequence("Ctrl+Down"), lines, [=] { tab()->setActive(tab()->active() + 1); });
+    // these three count the lines the grid shows (Kainote)
+    auto step = [=](int by) {
+        if (const int row = tab()->grid()->rowFrom(tab()->active(), by); row >= 0) tab()->setActive(row);
+    };
+    add("prevLine", tr("Previous line"), QKeySequence("Ctrl+Up"), lines, [=] { step(-1); });
+    add("nextLine", tr("Next line"), QKeySequence("Ctrl+Down"), lines, [=] { step(1); });
     auto join = [=, this](int other) {
         const int a = tab()->active();
-        const int b = a + other;
-        if (a < 0 || b < 0 || size_t(b) >= tab()->s().row_count()) return;
+        if (a < 0 || !tab()->grid()->shown(size_t(a))) return;
+        const int b = tab()->grid()->rowFrom(a, other);
+        if (b < 0) return;
         const auto r = tab()->s().join_rows(fs::slice({size_t(std::min(a, b)), size_t(std::max(a, b))}), 0);
         if (r < 0) return status(tr("These lines cannot be joined"));
         tab()->changed();

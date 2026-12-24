@@ -13,6 +13,8 @@
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEvent>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDialog>
 #include <QFormLayout>
@@ -27,18 +29,34 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardItemModel>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <memory>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+// Picks a stored value in its list; one the list lacks (a device unplugged, a catalog not made yet) is
+// added to it, so that OK leaves it as it was
+void SettingsDialog::pick(QComboBox *box, const QString &value, const QString &name) {
+    int i = box->findData(value);
+    if (i < 0) {
+        i = box->count();
+        box->addItem(tr("%1 (not available)").arg(name.isEmpty() ? value : name), value);
+    }
+    box->setCurrentIndex(i);
+}
 
 std::function<void()> SettingsDialog::conversionPage(QFormLayout *form, QWidget *owner) {
     const QSettings st;
@@ -49,7 +67,8 @@ std::function<void()> SettingsDialog::conversionPage(QFormLayout *form, QWidget 
             const QString name = fs::q(s.name);
             style->addItem(cat + " / " + name, cat + "\n" + name);
         }
-    style->setCurrentIndex(std::max(0, style->findData(st.value("convert/style"))));
+    const QString styleSet = st.value("convert/style").toString();
+    pick(style, styleSet, QString(styleSet).replace('\n', " / "));
     form->addRow(tr("Style of subtitles converted to ASS"), style);
     auto *tags = new QLineEdit(st.value("convert/tags").toString(), owner);
     tags->setPlaceholderText("{\\be1}");
@@ -202,15 +221,16 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     // Kainote's layout: the pages listed on the left
     auto *list = new QListWidget(this);
     auto *pages = new QStackedWidget(this);
-    const auto page = [list, pages](const QString &name) {
+    std::vector<QWidget *> contents; // put in the window once filled: Tab then goes down their rows
+    const auto page = [list, &contents](const QString &name) {
         list->addItem(name);
-        auto *w = new QWidget(pages);
-        pages->addWidget(w);
+        auto *w = new QWidget;
+        contents.push_back(w);
         auto *form = new QFormLayout(w);
-        form->setContentsMargins(0, 0, 0, 0);
+        form->setContentsMargins(0, 0, 12, 0);
         return form;
     };
-    QFormLayout *editor = page(tr("Editor")), *subs = page(tr("Subtitles")), *video = page(tr("Video")),
+    QFormLayout *general = page(tr("General")), *subs = page(tr("Subtitles")), *video = page(tr("Video")),
                 *audio = page(tr("Audio")), *automation = page(tr("Automation")), *colors = page(tr("Colors")),
                 *conversion = page(tr("Conversion")), *scriptDefaults = page(tr("Script properties"));
     const auto saveConversion = conversionPage(conversion, this);
@@ -233,82 +253,100 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
             types.emplace_back(ext, b);
         }
     }
-    struct Check { const char *key; const char *label; bool def; QFormLayout *page; };
+    // the rows by their settings, laid out by group below; a tick box has its label on itself
+    struct Row { QString label; QWidget *field; };
+    std::map<QString, Row> rows;
+    const auto row = [&rows](const QString &key, const QString &label, QWidget *field) { rows[key] = {label, field}; };
+    // a path typed, or picked with the button beside it
+    const auto pathRow = [this, row](const QString &key, const QString &label, QLineEdit *edit, bool folder) {
+        auto *w = new QWidget(this);
+        auto *h = new QHBoxLayout(w);
+        h->setContentsMargins(0, 0, 0, 0);
+        h->addWidget(edit, 1);
+        auto *browse = new QPushButton(tr("Browse..."), w);
+        browse->setAutoDefault(false);
+        h->addWidget(browse);
+        connect(browse, &QPushButton::clicked, this, [=, this] {
+            const QString now = QDir::fromNativeSeparators(edit->text().trimmed());
+            const QString path = folder ? QFileDialog::getExistingDirectory(this, label, now)
+                                        : QFileDialog::getOpenFileName(this, label, now);
+            if (path.isEmpty()) return;
+            edit->setText(QDir::toNativeSeparators(path));
+            emit edit->editingFinished();
+        });
+        row(key, label, w);
+    };
+    struct Check { const char *key; const char *label; bool def; };
     const Check checks[] = {
-        {"main/askSession", QT_TR_NOOP("Load the last session at startup"), true, editor},
-        {"main/saveUiState", QT_TR_NOOP("Save UI state in subtitles files"), true, editor},
-        {"main/backupOriginal", QT_TR_NOOP("Keep a copy of each opened file (.ORIGINAL) in the autosave folder"), true,
-         editor},
-        {"main/saveOnChange", QT_TR_NOOP("Save the file after every change"), false, editor},
-        {"main/checkUpdates", QT_TR_NOOP("Check for a newer version at startup (once a day, asks github.com)"), false,
-         editor},
-        {"edit/syntax", QT_TR_NOOP("Syntax highlighting in the edit box"), true, editor},
-        {"edit/callTips", QT_TR_NOOP("Call tips: the parameters of the tag at the cursor"), false, editor},
-        {"video/sliderKeyframes", QT_TR_NOOP("Show keyframes in the seek bar"), true, video},
-        {"video/autohideTools", QT_TR_NOOP("Only show visual tools when the mouse is over the video"), false, video},
-        {"audio/drawKeyframesKaraoke", QT_TR_NOOP("Show keyframes in the audio in karaoke mode"), true, audio},
-        {"grid/focusOnClick", QT_TR_NOOP("A click in the grid moves the keyboard focus there"), true, subs},
+        {"main/askSession", QT_TR_NOOP("Load the last session at startup"), true},
+        {"main/saveUiState", QT_TR_NOOP("Save UI state in subtitles files"), true},
+        {"main/backupOriginal", QT_TR_NOOP("Keep a copy of each opened file (.ORIGINAL) in the autosave folder"), true},
+        {"main/saveOnChange", QT_TR_NOOP("Save the file after every change"), false},
+        {"main/checkUpdates", QT_TR_NOOP("Check for a newer version at startup (once a day, asks github.com)"), false},
+        {"edit/syntax", QT_TR_NOOP("Syntax highlighting in the edit box"), true},
+        {"edit/callTips", QT_TR_NOOP("Call tips: the parameters of the tag at the cursor"), false},
+        {"video/sliderKeyframes", QT_TR_NOOP("Show keyframes in the seek bar"), true},
+        {"video/autohideTools", QT_TR_NOOP("Only show visual tools when the mouse is over the video"), false},
+        {"audio/drawKeyframesKaraoke", QT_TR_NOOP("Show keyframes in the audio in karaoke mode"), true},
+        {"grid/focusOnClick", QT_TR_NOOP("A click in the grid moves the keyboard focus there"), true},
         // Kainote's behaviours
-        {"main/subsInCurrentTab", QT_TR_NOOP("Open subtitles in the current tab, in place of its subtitles"), false,
-         editor},
-        {"edit/timesStayOnLine", QT_TR_NOOP("Enter in the times stays on the line"), false, editor},
-        {"edit/spellDoubleClick", QT_TR_NOOP("Spelling suggestions on a double click on a misspelled word"), false,
-         editor},
+        {"main/subsInCurrentTab", QT_TR_NOOP("Open subtitles in the current tab, in place of its subtitles"), false},
+        {"edit/timesStayOnLine", QT_TR_NOOP("Enter in a time field applies the time without going to the next line"), false},
+        {"edit/spellDoubleClick", QT_TR_NOOP("Spelling suggestions on a double click on a misspelled word"), false},
         {"edit/samplerOnLeftClick",
-         QT_TR_NOOP("A left click on a colour button opens the colour sampler, a right click the colour picker"), false,
-         editor},
-        {"grid/centerActive", QT_TR_NOOP("Center the active line in the grid when it changes"), false, subs},
-        {"grid/duplicateKeepsSelection", QT_TR_NOOP("Duplicated lines leave the originals selected"), false, subs},
-        {"video/clickPauses", QT_TR_NOOP("A left click pauses the video"), false, video},
+         QT_TR_NOOP("A left click on a colour button opens the colour sampler, a right click the colour picker"), false},
+        {"grid/centerActive", QT_TR_NOOP("Center the active line in the grid when it changes"), false},
+        {"grid/duplicateKeepsSelection", QT_TR_NOOP("Duplicated lines leave the originals selected"), false},
+        {"video/clickPauses", QT_TR_NOOP("A left click pauses the video"), false},
         {"video/openAtActive", QT_TR_NOOP("Open a video at the active line when the subtitles saved no position"),
-         false, video},
-        {"video/fullscreenOnStart", QT_TR_NOOP("Full screen for a video opened alone with the program"), false, video},
-        {"video/visualWarningsOff", QT_TR_NOOP("No warnings in the visual tools"), false, video},
-        {"grid/visibleAfterFullscreen", QT_TR_NOOP("Leaving full screen makes the line seen active"), false, subs},
-        {"grid/selectFromLastTab", QT_TR_NOOP("A tab picked makes active the line at the time of the last tab's line"),
-         false, subs},
-        {"grid/loadSorted", QT_TR_NOOP("Sort the lines by start time when opening"), false, subs},
-        {"shift/followTab", QT_TR_NOOP("The shift times values go along to the tab picked"), false, editor},
-        {"edit/softBreak", QT_TR_NOOP("Shift+Enter adds \\n"), false, editor},
-        {"subs/defaultResAuto", QT_TR_NOOP("New files use the resolution of the first video opened"), true, subs},
-        {"subs/cpsIgnoreWhitespace", QT_TR_NOOP("Ignore whitespace in characters per second"), true, subs},
-        {"subs/cpsIgnorePunctuation", QT_TR_NOOP("Ignore punctuation in characters per second"), true, subs},
-        {"subs/wrapsCountAll", QT_TR_NOOP("Count spaces and punctuation in the lengths of wraps"), true, subs},
-        {"grid/ctrlClickActive", QT_TR_NOOP("A line added to the selection with Ctrl becomes active"), true, subs},
-        {"audio/mergeN", QT_TR_NOOP("Automatic karaoke splitting merges every \"n\" with the syllable before"), true,
-         audio},
+         false},
+        {"video/fullscreenOnStart", QT_TR_NOOP("Open in full screen when started with only a video"), false},
+        {"grid/visibleAfterFullscreen", QT_TR_NOOP("After full screen, activate the line at the video position"), false},
+        {"grid/selectFromLastTab", QT_TR_NOOP("When switching tabs, activate the line at the same time"), false},
+        {"grid/loadSorted", QT_TR_NOOP("Sort the lines by start time when opening"), false},
+        {"shift/followTab", QT_TR_NOOP("Keep the Shift times values when switching tabs"), false},
+        {"edit/softBreak", QT_TR_NOOP("Shift+Enter adds \\n"), false},
+        {"subs/defaultResAuto", QT_TR_NOOP("New files use the resolution of the first video opened"), true},
+        {"subs/cpsIgnoreWhitespace", QT_TR_NOOP("Ignore whitespace in characters per second"), true},
+        {"subs/cpsIgnorePunctuation", QT_TR_NOOP("Ignore punctuation in characters per second"), true},
+        {"subs/wrapsCountAll", QT_TR_NOOP("Count spaces and punctuation in the lengths of wraps"), true},
+        {"grid/ctrlClickActive", QT_TR_NOOP("A line added to the selection with Ctrl becomes active"), true},
+        {"audio/mergeN", QT_TR_NOOP("Automatic karaoke splitting merges every \"n\" with the syllable before"), true},
         {"audio/karaokeMoveOnClick", QT_TR_NOOP("A click on a syllable next to the one picked moves their boundary"),
-         false, audio},
-        {"video/openAudio", QT_TR_NOOP("Open audio together with video"), true, video},
-        {"video/askResolution", QT_TR_NOOP("Ask to resample the subtitles to a video of another resolution"), true,
-         video},
-        {"video/untaggedWarning", QT_TR_NOOP("Warn on untagged video color matrix"), true, video},
-        {"video/hdrWarning", QT_TR_NOOP("Warn on HDR/WCG video"), true, video},
-        {"audio/snapKeyframes", QT_TR_NOOP("Snap audio boundaries to keyframes"), false, audio},
-        {"audio/snapLines", QT_TR_NOOP("Snap audio boundaries to other lines"), false, audio},
-        {"audio/inactiveComments", QT_TR_NOOP("Show inactive comments in the audio"), false, audio},
-        {"audio/wheelZooms", QT_TR_NOOP("Mouse wheel zooms the audio (Shift scrolls)"), false, audio},
-        {"audio/autoFocus", QT_TR_NOOP("Focus the audio when the mouse is over it"), true, audio},
-        {"audio/playOnStep", QT_TR_NOOP("Play audio when stepping in video"), false, audio},
+         false},
+        {"video/openAudio", QT_TR_NOOP("Open audio together with video"), true},
+        {"video/untaggedWarning", QT_TR_NOOP("Warn on untagged video color matrix"), true},
+        {"video/hdrWarning", QT_TR_NOOP("Warn on HDR/WCG video"), true},
+        {"audio/snapKeyframes", QT_TR_NOOP("Snap audio boundaries to keyframes"), false},
+        {"audio/snapLines", QT_TR_NOOP("Snap audio boundaries to other lines"), false},
+        {"audio/inactiveComments", QT_TR_NOOP("Show inactive comments in the audio"), false},
+        {"audio/wheelZooms", QT_TR_NOOP("Mouse wheel zooms the audio (Shift scrolls)"), false},
+        {"audio/autoFocus", QT_TR_NOOP("Focus the audio when the mouse is over it"), true},
+        {"audio/dragTiming", QT_TR_NOOP("Dragging with the left button in the audio times the line from scratch (off: it moves the start)"), true},
+        {"audio/followPlayback", QT_TR_NOOP("Scroll the audio along with playback"), true},
+        {"audio/playOnStep", QT_TR_NOOP("Play audio when stepping in video"), false},
         // Aegisub 3.5.1 plays every channel; off, a track is kept in mono, in half the memory
-        {"audio/stereo", QT_TR_NOOP("Play audio in stereo (for audio opened after)"), true, audio},
-        {"audio/drawKeyframes", QT_TR_NOOP("Show keyframes in the audio"), true, audio},
-        {"audio/drawCursorTime", QT_TR_NOOP("Show the time under the mouse in the audio"), true, audio},
-        {"audio/drawVideoPosition", QT_TR_NOOP("Show the video position in the audio"), true, audio},
-        {"audio/drawSelection", QT_TR_NOOP("Show the selection background in the audio"), true, audio},
-        {"audio/drawSeconds", QT_TR_NOOP("Show seconds boundaries in the audio"), true, audio},
+        {"audio/stereo", QT_TR_NOOP("Play audio in stereo (for audio opened after)"), true},
+        {"audio/drawKeyframes", QT_TR_NOOP("Show keyframes in the audio"), true},
+        {"audio/drawCursorTime", QT_TR_NOOP("Show the time under the mouse in the audio"), true},
+        {"audio/drawVideoPosition", QT_TR_NOOP("Show the video position in the audio"), true},
+        {"audio/drawSelection", QT_TR_NOOP("Show the selection background in the audio"), true},
+        {"audio/drawSeconds", QT_TR_NOOP("Show seconds boundaries in the audio"), true},
     };
     std::vector<std::pair<QString, QCheckBox *>> boxes;
     for (const auto &c : checks) {
         auto *b = new QCheckBox(tr(c.label), this);
         b->setChecked(st.value(c.key, c.def).toBool());
-        c.page->addRow(b);
+        row(c.key, {}, b);
         boxes.emplace_back(c.key, b);
     }
+    auto *warnings = new QCheckBox(tr("Show warnings in the visual tools"), this);
+    warnings->setChecked(!st.value("video/visualWarningsOff", false).toBool());
+    row("video/visualWarningsOff", {}, warnings);
     auto *inactive = new QComboBox(this);
     inactive->addItems({tr("None"), tr("Previous line"), tr("Previous and next line"), tr("All lines")});
     inactive->setCurrentIndex(std::clamp(st.value("audio/inactiveLines", 3).toInt(), 0, 3));
-    audio->addRow(tr("Inactive lines in the audio"), inactive);
+    row("audio/inactiveLines", tr("Inactive lines in the audio"), inactive);
     auto *leadIn = new QSpinBox(this), *leadOut = new QSpinBox(this);
     for (auto *s : {leadIn, leadOut}) {
         s->setRange(0, 5000);
@@ -321,44 +359,44 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     tracks->setPlaceholderText(tr("e.g. jpn;Japanese"));
     tracks->setToolTip(tr("Languages or parts of track names, in order of preference, separated by \";\". A file "
                           "with several audio tracks loads the first one that matches, or asks."));
-    audio->addRow(tr("Preferred audio tracks"), tracks);
+    row("audio/preferredTracks", tr("Preferred audio tracks"), tracks);
     // Kainote's ASS tags replacement character, shown in the grid's simplified tags mode
     auto *tagMark = new QLineEdit(st.value("grid/tagMark", QString(QChar(0x2600))).toString(), this);
     tagMark->setMaxLength(8);
-    subs->addRow(tr("Simplified tags shown as"), tagMark);
+    row("grid/tagMark", tr("Simplified tags shown as"), tagMark);
     // Kainote's font filter text of the style editor
     auto *fontFilter = new QLineEdit(st.value("style/fontFilterText", kFontFilterChars).toString(), this);
-    subs->addRow(tr("Characters the font filter requires"), fontFilter);
+    row("style/fontFilterText", tr("Characters the font filter requires"), fontFilter);
     auto *device = new QComboBox(this);
     device->addItem(tr("Default"), "");
     for (const auto &n : fsb::audio_devices()) device->addItem(fs::q(n), fs::q(n));
-    device->setCurrentIndex(std::max(0, device->findData(st.value("audio/device", ""))));
+    pick(device, st.value("audio/device").toString());
     device->setToolTip(tr("For audio opened after it is changed"));
-    audio->addRow(tr("Audio output device"), device);
-    audio->addRow(tr("Audio lead-in"), leadIn);
-    audio->addRow(tr("Audio lead-out"), leadOut);
+    row("audio/device", tr("Audio output device"), device);
+    row("audio/leadIn", tr("Audio lead-in"), leadIn);
+    row("audio/leadOut", tr("Audio lead-out"), leadOut);
     auto *autosave = new QSpinBox(this);
     autosave->setRange(0, 3600);
     autosave->setSuffix(" s");
     autosave->setSpecialValueText(tr("off"));
     autosave->setValue(st.value("main/autosaveSeconds", 60).toInt());
-    editor->addRow(tr("Autosave every"), autosave);
+    row("main/autosaveSeconds", tr("Autosave every"), autosave);
     auto *autosaveFolder = new QLineEdit(QDir::toNativeSeparators(st.value("main/autosaveDir").toString()), this);
     autosaveFolder->setPlaceholderText(QDir::toNativeSeparators(autosaveDir()));
-    editor->addRow(tr("Autosave folder"), autosaveFolder);
+    pathRow("main/autosaveDir", tr("Autosave folder"), autosaveFolder, true);
     // the character counter's limits, red in the grid and the edit box (Aegisub's, Kainote's); the
     // characters per second redden from the first to fully at the second (Aegisub's warning and error)
     const std::pair<const char *, int> limitKeys[] = {
         {"subs/maxCps", 15}, {"subs/cpsError", 30}, {"subs/maxLineLength", 43}, {"subs/maxLines", 2}};
     const char *limitLabels[] = {QT_TR_NOOP("Maximum characters per second"),
-                                 QT_TR_NOOP("Characters per second shown fully red"), QT_TR_NOOP("Maximum line length"),
+                                 QT_TR_NOOP("Characters per second shown in full red"), QT_TR_NOOP("Maximum line length"),
                                  QT_TR_NOOP("Maximum lines")};
     std::vector<std::pair<QString, QSpinBox *>> spins;
     for (int k = 0; k < 4; ++k) {
         auto *s = new QSpinBox(this);
         s->setRange(1, k == 3 ? 20 : 1000);
         s->setValue(st.value(limitKeys[k].first, limitKeys[k].second).toInt());
-        subs->addRow(tr(limitLabels[k]), s);
+        row(limitKeys[k].first, tr(limitLabels[k]), s);
         spins.emplace_back(limitKeys[k].first, s);
     }
     auto *duration = new QSpinBox(this); // of an inserted line (Aegisub's Timing/Default Duration)
@@ -366,46 +404,46 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     duration->setSingleStep(500);
     duration->setSuffix(" ms");
     duration->setValue(st.value("subs/defaultDuration", 3000).toInt());
-    subs->addRow(tr("Default line duration"), duration);
+    row("subs/defaultDuration", tr("Default line duration"), duration);
     spins.emplace_back("subs/defaultDuration", duration);
     auto *fastJump = new QSpinBox(this); // Aegisub's Video/Slider/Fast Jump Step
     fastJump->setRange(1, 1000);
     fastJump->setSuffix(tr(" frames"));
     fastJump->setValue(st.value("video/fastJump", 10).toInt());
-    video->addRow(tr("Frames skipped by a fast jump"), fastJump);
+    row("video/fastJump", tr("Frames skipped by a fast jump"), fastJump);
     spins.emplace_back("video/fastJump", fastJump);
     // Aegisub's Subtitle/Default Resolution, when the first video does not set it, and App/Toolbar Icon Size
-    const std::tuple<const char *, int, int, int, QFormLayout *, const char *> moreSpins[] = {
-        {"subs/defaultResWidth", 1920, 1, 16384, subs, QT_TR_NOOP("Default width of new files")},
-        {"subs/defaultResHeight", 1080, 1, 16384, subs, QT_TR_NOOP("Default height of new files")},
-        {"main/toolbarIconSize", 22, 12, 64, editor, QT_TR_NOOP("Toolbar icon size")},
-        {"audio/spectrumCacheMb", 128, 2, 1024, audio, QT_TR_NOOP("Spectrum cache memory (MB)")},
+    const std::tuple<const char *, int, int, int, const char *> moreSpins[] = {
+        {"subs/defaultResWidth", 1920, 1, 16384, QT_TR_NOOP("Default width of new files")},
+        {"subs/defaultResHeight", 1080, 1, 16384, QT_TR_NOOP("Default height of new files")},
+        {"main/toolbarIconSize", 22, 12, 64, QT_TR_NOOP("Toolbar icon size")},
+        {"audio/spectrumCacheMb", 128, 2, 1024, QT_TR_NOOP("Spectrum cache memory (MB)")},
         // Aegisub's FFmpegSource Cache/Files and Size for the index files, Kainote's cache files limit
-        {"video/indexCacheFiles", 20, 0, 100000, video, QT_TR_NOOP("Index cache files kept (0: any number)")},
-        {"video/indexCacheMb", 42, 1, 100000, video, QT_TR_NOOP("Index cache size (MB)")},
+        {"video/indexCacheFiles", 20, 0, 100000, QT_TR_NOOP("Index cache files kept (0: any number)")},
+        {"video/indexCacheMb", 42, 1, 100000, QT_TR_NOOP("Index cache size (MB)")},
         // Kainote's offsets of the times Insert start (end) time from video puts in
-        {"video/insertStartOffset", 0, -100000, 100000, video, QT_TR_NOOP("Offset of a start time from video (ms)")},
-        {"video/insertEndOffset", 0, -100000, 100000, video, QT_TR_NOOP("Offset of an end time from video (ms)")},
+        {"video/insertStartOffset", 0, -100000, 100000, QT_TR_NOOP("Offset of a start time from video (ms)")},
+        {"video/insertEndOffset", 0, -100000, 100000, QT_TR_NOOP("Offset of an end time from video (ms)")},
         // Aegisub's Limits/Undo Levels and Find Replace
-        {"main/undoLevels", 500, 2, 10000, editor, QT_TR_NOOP("Undo levels")},
-        {"find/recentCount", 20, 0, 99, editor, QT_TR_NOOP("Find and replace history entries")},
+        {"main/undoLevels", 500, 2, 10000, QT_TR_NOOP("Undo levels")},
+        {"find/recentCount", 20, 0, 99, QT_TR_NOOP("Find and replace history entries")},
         // Kainote's max autosave files (also those of the files as opened), counted at startup
-        {"main/autosaveMax", 1000, 2, 1000000, editor, QT_TR_NOOP("Autosave files kept")},
-        {"main/tabTitleChars", 40, 20, 150, editor, QT_TR_NOOP("Characters of a tab's title")},
+        {"main/autosaveMax", 1000, 2, 1000000, QT_TR_NOOP("Autosave files kept")},
+        {"main/tabTitleChars", 40, 20, 150, QT_TR_NOOP("Characters of a tab's title")},
         // Kainote's start video zoom in percent
-        {"video/zoomPercent", 200, 100, 1000, video, QT_TR_NOOP("Video zoom starts at (%)")}};
-    for (auto [key, def, lo, hi, form, label] : moreSpins) {
+        {"video/zoomPercent", 200, 100, 1000, QT_TR_NOOP("Video zoom starts at (%)")}};
+    for (auto [key, def, lo, hi, label] : moreSpins) {
         auto *s = new QSpinBox(this);
         s->setRange(lo, hi);
         s->setValue(st.value(key, def).toInt());
-        form->addRow(tr(label), s);
+        row(key, tr(label), s);
         spins.emplace_back(key, s);
     }
     // Aegisub's line boundaries thickness, snap distance and start drag sensitivity; Kainote's mark play time
     const std::tuple<const char *, int, int, int, const char *, const char *> audioSpins[] = {
         {"audio/boundaryWidth", 2, 1, 10, QT_TR_NOOP("Line boundaries thickness"), " px"},
         {"audio/snapDistance", 8, 0, 50, QT_TR_NOOP("Snapping distance"), " px"},
-        {"audio/dragSensitivity", 3, 0, 50, QT_TR_NOOP("Distance before a drag times the line"), " px"},
+        {"audio/dragSensitivity", 3, 0, 50, QT_TR_NOOP("Drag distance before times change"), " px"},
         {"audio/markPlayMs", 1000, 100, 10000, QT_TR_NOOP("Time played before and after the mark"), " ms"},
         {"audio/delay", 0, -60000, 60000, QT_TR_NOOP("Audio delay (for audio opened after)"), " ms"}};
     for (auto [key, def, lo, hi, label, suffix] : audioSpins) {
@@ -413,18 +451,17 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
         s->setRange(lo, hi);
         s->setSuffix(suffix);
         s->setValue(st.value(key, def).toInt());
-        audio->addRow(tr(label), s);
+        row(key, tr(label), s);
         spins.emplace_back(key, s);
     }
     auto *recent = new QSpinBox(this); // Aegisub's Limits/MRU
     recent->setRange(1, 99);
     recent->setValue(st.value("main/recentCount", 20).toInt());
-    editor->addRow(tr("Recently opened files listed"), recent);
+    row("main/recentCount", tr("Recently opened files listed"), recent);
     spins.emplace_back("main/recentCount", recent);
     // the fonts picked, written with the rest by OK or Apply (Cancel leaves the ones set)
     const auto fonts = std::make_shared<std::map<QString, QFont>>();
-    const auto fontButton = [this, editor, fonts](const QString &key, const QFont &def, const QString &label,
-                                                  QFormLayout *form = nullptr) {
+    const auto fontButton = [this, row, fonts](const QString &key, const QFont &def, const QString &label) {
         const auto name = [](const QFont &f) { return QString("%1, %2 pt").arg(f.family()).arg(f.pointSize()); };
         auto *b = new QPushButton(name(QSettings().value(key, def).value<QFont>()), this);
         connect(b, &QPushButton::clicked, this, [=, this] {
@@ -437,7 +474,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
                 b->setText(name(f));
             }
         });
-        (form ? form : editor)->addRow(label, b);
+        row(key, label, b);
     };
     fontButton("grid/font", QFont("Tahoma", 10), tr("Grid font (applies to new tabs)"));
     // Kainote's program font
@@ -445,72 +482,84 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     // Aegisub's Subtitle/Edit Box/Font Face and Font Size
     fontButton("edit/font", QApplication::font(), tr("Edit box font (applies to new tabs)"));
     // Aegisub's Audio/Karaoke font
-    fontButton("audio/karaokeFont", QFont(QApplication::font().family(), 8), tr("Karaoke syllables font"), audio);
+    fontButton("audio/karaokeFont", QFont(QApplication::font().family(), 8), tr("Karaoke syllables font"));
     auto *dictDir = new QLineEdit(QDir::toNativeSeparators(spell::dir()), this);
-    dictDir->setMinimumWidth(dictDir->fontMetrics().averageCharWidth() * 48);
-    editor->addRow(tr("Dictionary folder (Hunspell .aff/.dic)"), dictDir);
+    pathRow("spell/dir", tr("Dictionary folder (Hunspell .aff/.dic)"), dictDir, true);
     auto *dictLang = new QComboBox(this);
-    spell::fillLanguages(dictLang, st.value("spell/lang").toString());
-    connect(dictDir, &QLineEdit::editingFinished, this, [dictDir, dictLang] {
+    // the languages of a folder; without any, a grey item says so and keeps the language set
+    const auto fillLanguages = [dictLang](const QString &lang, const QString &folder, bool stored) {
+        spell::fillLanguages(dictLang, lang, folder);
+        if (!dictLang->count()) {
+            dictLang->addItem(tr("(no dictionaries in the folder)"), lang);
+            if (auto *m = qobject_cast<QStandardItemModel *>(dictLang->model())) m->item(0)->setEnabled(false);
+        } else if (dictLang->findData(lang) < 0) {
+            if (stored && !lang.isEmpty()) pick(dictLang, lang);
+            else dictLang->setCurrentIndex(std::max(0, dictLang->findData("pl_PL"))); // as spell::get() falls back
+        }
+    };
+    fillLanguages(st.value("spell/lang").toString(), {}, true);
+    connect(dictDir, &QLineEdit::editingFinished, this,
+            [dictDir, dictLang, fillLanguages, shown = dictDir->text()]() mutable {
         // the languages of the folder typed; the folder is set by OK or Apply
-        const QString keep = dictLang->currentData().toString();
-        spell::fillLanguages(dictLang, keep, QDir::fromNativeSeparators(dictDir->text().trimmed()));
+        if (dictDir->text() == shown) return;
+        shown = dictDir->text();
+        const QString folder = QDir::fromNativeSeparators(shown.trimmed());
+        fillLanguages(dictLang->currentData().toString(), folder.isEmpty() ? spell::defaultDir() : folder, false);
     });
-    editor->addRow(tr("Spell check language"), dictLang);
+    row("spell/lang", tr("Spell check language"), dictLang);
     auto *fontsDir = new QLineEdit(QDir::toNativeSeparators(st.value("fonts/externalDir").toString()), this);
     fontsDir->setToolTip(tr("Fonts in this folder show in the video and the font lists and are collected, without being "
                             "installed; for videos opened after it is set"));
-    editor->addRow(tr("External fonts folder"), fontsDir);
+    pathRow("fonts/externalDir", tr("External fonts folder"), fontsDir, true);
     auto *language = new QComboBox(this);
     language->addItem(tr("System"), "");
     language->addItem("English", "en");
     language->addItem("Polski", "pl");
-    language->setCurrentIndex(std::max(0, language->findData(st.value("main/language", ""))));
-    editor->addRow(tr("Language (after restart)"), language);
+    pick(language, st.value("main/language").toString());
+    row("main/language", tr("Language (after restart)"), language);
     // Aegisub's default style catalogs: of new files and of each imported format
     std::vector<std::pair<QString, QComboBox *>> catalogs;
     const std::pair<const char *, const char *> catalogKeys[] = {
         {"styles/newFileCatalog", QT_TR_NOOP("Style catalog of new files")},
-        {"styles/importCatalog/SRT", QT_TR_NOOP("Style catalog of imported SRT")},
-        {"styles/importCatalog/MICRODVD", QT_TR_NOOP("Style catalog of imported MicroDVD")},
-        {"styles/importCatalog/MPL2", QT_TR_NOOP("Style catalog of imported MPL2")},
-        {"styles/importCatalog/TMP", QT_TR_NOOP("Style catalog of imported TMPlayer")},
-        {"styles/importCatalog/TTXT", QT_TR_NOOP("Style catalog of imported TTXT")},
-        {"styles/importCatalog/WEBVTT", QT_TR_NOOP("Style catalog of imported WebVTT")},
-        {"styles/importCatalog/TXT", QT_TR_NOOP("Style catalog of imported plain text")}};
+        {"styles/importCatalog/SRT", "SRT"},
+        {"styles/importCatalog/MICRODVD", "MicroDVD"},
+        {"styles/importCatalog/MPL2", "MPL2"},
+        {"styles/importCatalog/TMP", "TMPlayer"},
+        {"styles/importCatalog/TTXT", "TTXT"},
+        {"styles/importCatalog/WEBVTT", "WebVTT"},
+        {"styles/importCatalog/TXT", QT_TR_NOOP("Plain text")}};
     for (auto [key, label] : catalogKeys) {
         auto *c = new QComboBox(this);
         c->addItem(tr("None"), "");
         for (const QString &n : styleCatalogs()) c->addItem(n, n);
-        c->setCurrentIndex(std::max(0, c->findData(st.value(key, "Default"))));
+        pick(c, st.value(key, "Default").toString());
         c->setToolTip(tr("The subtitles start with the styles of this catalog of the style manager"));
-        subs->addRow(tr(label), c);
+        row(key, tr(label), c);
         catalogs.emplace_back(key, c);
     }
     // Aegisub's Automation/Trace Level: aegisub.debug.out messages above it are not shown
     auto *trace = new QComboBox(this);
     trace->addItems({tr("0: Fatal"), tr("1: Error"), tr("2: Warning"), tr("3: Hint"), tr("4: Debug"), tr("5: Trace")});
     trace->setCurrentIndex(std::clamp(st.value("automation/traceLevel", 3).toInt(), 0, 5));
-    automation->addRow(tr("Trace level"), trace);
+    row("automation/traceLevel", tr("Trace level"), trace);
     // Aegisub's Path/Automation/Autoload and Include
     auto *autoloadPath = new QLineEdit(st.value("automation/autoloadPath").toString(), this);
     autoloadPath->setPlaceholderText("?user/automation/autoload/|?data/automation/autoload/");
-    automation->addRow(tr("Autoload path"), autoloadPath);
+    row("automation/autoloadPath", tr("Autoload path"), autoloadPath);
     auto *includePath = new QLineEdit(st.value("automation/includePath").toString(), this);
     includePath->setPlaceholderText("?user/automation/include/|?data/automation/include/");
-    automation->addRow(tr("Include path"), includePath);
+    row("automation/includePath", tr("Include path"), includePath);
     // Kainote's script editor
     auto *scriptEditor = new QLineEdit(QDir::toNativeSeparators(st.value("automation/editor").toString()), this);
     scriptEditor->setPlaceholderText(tr("The system's program for .lua files"));
-    automation->addRow(tr("Script editor"), scriptEditor);
+    pathRow("automation/editor", tr("Script editor"), scriptEditor, false);
     // Aegisub's video properties on open: each Never, Ask or Always
     std::vector<std::pair<QString, QComboBox *>> combos;
-    const auto combo = [&](const char *key, int def, const QString &label, const QStringList &items,
-                           QFormLayout *form = nullptr) {
+    const auto combo = [&](const char *key, int def, const QString &label, const QStringList &items) {
         auto *c = new QComboBox(this);
         c->addItems(items);
         c->setCurrentIndex(std::clamp(st.value(key, def).toInt(), 0, int(items.size()) - 1));
-        (form ? form : video)->addRow(label, c);
+        row(key, label, c);
         combos.emplace_back(key, c);
     };
     // Aegisub's App/Auto/Load Linked Files; it was a tick box before
@@ -519,32 +568,34 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     combo("video/noMatrix", 1, tr("Use video's YCbCr Matrix when script has no matrix set"),
           {tr("Never"), tr("Ask"), tr("Always set")});
     combo("video/matrixMismatch", 1, tr("Match video's YCbCr Matrix on open"), {tr("Never"), tr("Ask"), tr("Always set")});
+    // Aegisub's Video/Script Resolution Mismatch; it was a tick box before
+    combo("video/matchResolution", st.value("video/askResolution", true).toBool() ? 1 : 0,
+          tr("Resample the subtitles to a video of another resolution"), {tr("Never"), tr("Ask"), tr("Always")});
     combo("video/noLayoutRes", 1, tr("Set layout resolution from video on open"),
           {tr("Never"), tr("Ask"), tr("Always set"), tr("Always set from script resolution")});
     combo("video/layoutResMismatch", 1, tr("Prompt on layout resolution mismatch"),
           {tr("Never"), tr("When aspect ratio changes"), tr("Always")});
     // Aegisub's Audio/Renderer/Spectrum and Colour/Audio Display/Spectrum
     combo("audio/spectrumQuality", 1, tr("Spectrum quality"),
-          {tr("Regular quality"), tr("Better quality"), tr("High quality"), tr("Insane quality")}, audio);
+          {tr("Regular quality"), tr("Better quality"), tr("High quality"), tr("Insane quality")});
     combo("audio/freqCurve", 0, tr("Spectrum frequency mapping"),
-          {tr("Linear"), tr("Extended"), tr("Medium"), tr("Compressed"), tr("Logarithmic")}, audio);
-    combo("audio/spectrumScheme", 0, tr("Spectrum colours"), {tr("Default"), tr("Icy Blue"), tr("Green")}, audio);
-    combo("audio/waveformStyle", 1, tr("Waveform style"), {tr("Maximum"), tr("Maximum + Average")}, audio);
-    const QStringList scroll = {tr("Resizes the video box"), tr("Resizes the video box (reversed)"), tr("Zooms the video"),
+          {tr("Linear"), tr("Extended"), tr("Medium"), tr("Compressed"), tr("Logarithmic")});
+    combo("audio/spectrumScheme", 0, tr("Spectrum colours"), {tr("Default"), tr("Icy Blue"), tr("Green")});
+    combo("audio/waveformStyle", 1, tr("Waveform style"), {tr("Maximum"), tr("Maximum + Average")});
+    const QStringList wheel = {tr("Resizes the video box"), tr("Resizes the video box (reversed)"), tr("Zooms the video"),
                                 tr("Zooms the video (reversed)"), tr("Pans the video"), tr("Pans the video (X/Y swapped)"),
                                 tr("Does nothing")};
-    combo("video/scrollAction", 2, tr("Scrolling on the video display"), scroll);
-    combo("video/ctrlScrollAction", 0, tr("Ctrl+Scrolling on the video display"), scroll);
-    combo("video/shiftScrollAction", 4, tr("Shift+Scrolling on the video display"), scroll);
+    combo("video/scrollAction", 2, tr("Scrolling on the video display"), wheel);
+    combo("video/ctrlScrollAction", 0, tr("Ctrl+Scrolling on the video display"), wheel);
+    combo("video/shiftScrollAction", 4, tr("Shift+Scrolling on the video display"), wheel);
     combo("video/screenshotPath", 0, tr("Save frames"),
           {tr("Next to the video"), tr("Next to the subtitles"), tr("In a folder asked for")});
     combo("automation/autoreload", 1, tr("Automatically reload changed scripts"),
-          {tr("No scripts"), tr("Subtitle-local scripts"), tr("Global autoload scripts"), tr("All scripts")}, automation);
+          {tr("No scripts"), tr("Subtitle-local scripts"), tr("Global autoload scripts"), tr("All scripts")});
     // Kainote's loading method of the autoload scripts; the change counts from the next start
     combo("automation/loadMethod", 1, tr("Load the autoload scripts"),
           {tr("At program start, in the background"), tr("At program start"),
-           tr("When the menu first opens, in the background"), tr("When the menu first opens")},
-          automation);
+           tr("When the menu first opens, in the background"), tr("When the menu first opens")});
     // Avisynth (.avs) and VapourSynth (.vpy) scripts as video and audio: where VapourSynth is, and Aegisub's
     // Avisynth options (memory limit and pre-2.56a Avisynth of its advanced video page, down-mixer and forced
     // sample rate of its advanced audio page). All of them count for scripts opened afterwards.
@@ -553,9 +604,9 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     vsscript->setToolTip(tr("The VSScript library (vsscript.dll, libvapoursynth-script) of the VapourSynth that opens .vpy "
                             "scripts. Empty: the one VSSCRIPT_PATH or the registry names, or the one Python has. It is "
                             "loaded with the first script opened and kept until the program closes."));
-    video->addRow(tr("VapourSynth library (VSScript)"), vsscript);
+    pathRow("scripts/vsscript", tr("VapourSynth library (VSScript)"), vsscript, false);
     const auto scriptSpin = [&](const char *key, int max, int step, const QString &label, const QString &suffix,
-                                const QString &zero, QFormLayout *form) {
+                                const QString &zero) {
         auto *s = new QSpinBox(this);
         s->setRange(0, max);
         s->setSingleStep(step);
@@ -563,29 +614,119 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
         s->setSpecialValueText(zero);
         s->setValue(st.value(key, 0).toInt());
         s->setToolTip(tr("For scripts opened after it is changed"));
-        form->addRow(label, s);
+        row(key, label, s);
         spins.emplace_back(key, s);
     };
-    scriptSpin("scripts/avsMemoryMb", 65536, 64, tr("Avisynth memory limit"), " MB", tr("Avisynth's own"), video);
+    scriptSpin("scripts/avsMemoryMb", 65536, 64, tr("Avisynth memory limit"), " MB", tr("Avisynth's own"));
     auto *avsAncient = new QCheckBox(tr("Allow Avisynth older than 2.6"), this);
     avsAncient->setChecked(st.value("scripts/avsAllowAncient", false).toBool());
     avsAncient->setToolTip(tr("Such a version converts the frames to RGB itself, with the matrix of the subtitles"));
-    video->addRow(avsAncient);
+    row("scripts/avsAllowAncient", {}, avsAncient);
     boxes.emplace_back("scripts/avsAllowAncient", avsAncient);
-    combo("scripts/avsDownmixer", 0, tr("Avisynth down-mixer"), {"ConvertToMono", "GetLeftChannel", "GetRightChannel"},
-          audio);
-    scriptSpin("scripts/avsSampleRate", 384000, 1000, tr("Avisynth audio sample rate"), " Hz", tr("the script's"), audio);
+    combo("scripts/avsDownmixer", 0, tr("Avisynth down-mixer"), {"ConvertToMono", "GetLeftChannel", "GetRightChannel"});
+    scriptSpin("scripts/avsSampleRate", 384000, 1000, tr("Avisynth audio sample rate"), " Hz", tr("the script's"));
+
+    const struct { QFormLayout *page; const char *title; std::vector<const char *> keys; } groups[] = {
+        {general, QT_TR_NOOP("Startup"),
+         {"main/askSession", "main/checkUpdates", "main/language", "main/programFont"}},
+        {general, QT_TR_NOOP("Saving and copies"),
+         {"main/saveUiState", "main/backupOriginal", "main/saveOnChange", "main/autosaveSeconds", "main/autosaveDir",
+          "main/autosaveMax"}},
+        {general, QT_TR_NOOP("Edit box"),
+         {"edit/syntax", "edit/callTips", "edit/timesStayOnLine", "edit/softBreak", "edit/samplerOnLeftClick",
+          "edit/font"}},
+        {general, QT_TR_NOOP("Spelling"), {"edit/spellDoubleClick", "spell/dir", "spell/lang"}},
+        {general, QT_TR_NOOP("Window and lists"),
+         {"main/subsInCurrentTab", "shift/followTab", "main/toolbarIconSize", "main/tabTitleChars", "main/recentCount",
+          "find/recentCount", "main/undoLevels", "grid/font", "fonts/externalDir", "style/fontFilterText"}},
+        {subs, QT_TR_NOOP("Grid"),
+         {"grid/focusOnClick", "grid/ctrlClickActive", "grid/centerActive", "grid/duplicateKeepsSelection",
+          "grid/visibleAfterFullscreen", "grid/selectFromLastTab", "grid/loadSorted", "grid/tagMark"}},
+        {subs, QT_TR_NOOP("Limits"),
+         {"subs/maxCps", "subs/cpsError", "subs/maxLineLength", "subs/maxLines", "subs/cpsIgnoreWhitespace",
+          "subs/cpsIgnorePunctuation", "subs/wrapsCountAll"}},
+        {subs, QT_TR_NOOP("New files"),
+         {"subs/defaultResAuto", "subs/defaultResWidth", "subs/defaultResHeight", "subs/defaultDuration",
+          "styles/newFileCatalog"}},
+        {subs, QT_TR_NOOP("Style catalogs of imported files"),
+         {"styles/importCatalog/SRT", "styles/importCatalog/MICRODVD", "styles/importCatalog/MPL2",
+          "styles/importCatalog/TMP", "styles/importCatalog/TTXT", "styles/importCatalog/WEBVTT",
+          "styles/importCatalog/TXT"}},
+        {video, QT_TR_NOOP("Opening"),
+         {"video/openAudio", "video/openAtActive", "video/fullscreenOnStart", "video/linkedFiles"}},
+        {video, QT_TR_NOOP("Matrix and resolution"),
+         {"video/untaggedWarning", "video/hdrWarning", "video/noMatrix", "video/matrixMismatch",
+          "video/matchResolution", "video/noLayoutRes", "video/layoutResMismatch"}},
+        {video, QT_TR_NOOP("Mouse and visual tools"),
+         {"video/clickPauses", "video/scrollAction", "video/ctrlScrollAction", "video/shiftScrollAction",
+          "video/zoomPercent", "video/autohideTools", "video/visualWarningsOff"}},
+        {video, QT_TR_NOOP("Frames and times"),
+         {"video/sliderKeyframes", "video/fastJump", "video/insertStartOffset", "video/insertEndOffset",
+          "video/screenshotPath"}},
+        {video, QT_TR_NOOP("Index cache"), {"video/indexCacheFiles", "video/indexCacheMb"}},
+        {video, QT_TR_NOOP("AviSynth and VapourSynth"),
+         {"scripts/vsscript", "scripts/avsMemoryMb", "scripts/avsAllowAncient", "scripts/avsDownmixer",
+          "scripts/avsSampleRate"}},
+        {audio, QT_TR_NOOP("Playback"),
+         {"audio/stereo", "audio/playOnStep", "audio/followPlayback", "audio/device", "audio/preferredTracks", "audio/delay",
+          "audio/markPlayMs"}},
+        {audio, QT_TR_NOOP("Display"),
+         {"audio/autoFocus", "audio/wheelZooms", "audio/drawKeyframes", "audio/drawCursorTime",
+          "audio/drawVideoPosition", "audio/drawSelection", "audio/drawSeconds", "audio/inactiveComments",
+          "audio/inactiveLines", "audio/boundaryWidth", "audio/waveformStyle"}},
+        {audio, QT_TR_NOOP("Spectrum"),
+         {"audio/spectrumQuality", "audio/freqCurve", "audio/spectrumScheme", "audio/spectrumCacheMb"}},
+        {audio, QT_TR_NOOP("Timing"),
+         {"audio/snapKeyframes", "audio/snapLines", "audio/snapDistance", "audio/dragTiming", "audio/dragSensitivity", "audio/leadIn",
+          "audio/leadOut"}},
+        {audio, QT_TR_NOOP("Karaoke"),
+         {"audio/drawKeyframesKaraoke", "audio/mergeN", "audio/karaokeMoveOnClick", "audio/karaokeFont"}},
+        {automation, nullptr,
+         {"automation/autoloadPath", "automation/includePath", "automation/loadMethod", "automation/autoreload",
+          "automation/editor", "automation/traceLevel"}}};
+    for (const auto &g : groups) {
+        if (g.title) {
+            auto *title = new QLabel(tr(g.title), this);
+            QFont f = title->font();
+            f.setBold(true);
+            title->setFont(f);
+            title->setContentsMargins(0, g.page->rowCount() ? 12 : 0, 0, 4);
+            g.page->addRow(title);
+        }
+        for (const char *key : g.keys)
+            if (const Row &r = rows.at(key); r.label.isEmpty()) g.page->addRow(r.field);
+            else g.page->addRow(r.label, r.field);
+    }
+    // each page scrolls when the window is lower than it
+    int width = 0;
+    for (QWidget *w : contents) {
+        auto *scroll = new QScrollArea(pages);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setWidget(w);
+        pages->addWidget(scroll);
+        width = std::max(width, w->minimumSizeHint().width() + scroll->verticalScrollBar()->sizeHint().width());
+        const auto guard = [this](QWidget *box) {
+            box->setFocusPolicy(Qt::StrongFocus);
+            box->installEventFilter(this);
+        };
+        for (auto *box : w->findChildren<QComboBox *>()) guard(box);
+        for (auto *box : w->findChildren<QAbstractSpinBox *>()) guard(box);
+    }
+    pages->setMinimumWidth(width);
     // Aegisub's OK, Cancel, Apply and Restore Defaults
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply |
                                         QDialogButtonBox::RestoreDefaults,
                                     this);
-    const auto save = [this, vsscript, boxes, spins, combos, inactive, leadIn, leadOut, autosave, dictDir, dictLang, language, catalogs, fonts,
+    const auto save = [this, vsscript, warnings, boxes, spins, combos, inactive, leadIn, leadOut, autosave, dictDir, dictLang, language, catalogs, fonts,
                        trace, tracks, tagMark, fontFilter, saveConversion, saveScriptDefaults, fontsDir, device, autosaveFolder, autoloadPath, includePath, scriptEditor, types] {
         QSettings st;
         QSettings classes(assoc::kClasses, QSettings::NativeFormat);
         bool associated = false;
         for (const auto &[ext, b] : types)
-            if (b->isChecked() != assoc::isOn(classes, ext)) {
+            if (b->isChecked() != assoc::isOn(classes, ext) ||
+                (b->isChecked() && !assoc::isCurrent(classes, ext, QCoreApplication::applicationFilePath()))) {
                 assoc::set(classes, ext, b->isChecked(), QCoreApplication::applicationFilePath());
                 associated = true;
             }
@@ -602,10 +743,12 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
             dd.isEmpty() || QDir(dd) == QDir(spell::defaultDir()))
             st.remove("spell/dir");
         else st.setValue("spell/dir", dd);
-        st.setValue("spell/lang", dictLang->currentData().toString());
+        if (const QString lang = dictLang->currentData().toString(); lang.isEmpty()) st.remove("spell/lang");
+        else st.setValue("spell/lang", lang);
         for (const auto &[k, f] : *fonts) st.setValue(k, f);
         spell::reload();
         for (auto &[k, b] : boxes) st.setValue(k, b->isChecked());
+        st.setValue("video/visualWarningsOff", !warnings->isChecked());
         st.setValue("audio/inactiveLines", inactive->currentIndex());
         st.setValue("audio/leadIn", leadIn->value());
         st.setValue("audio/preferredTracks", tracks->text().trimmed());
@@ -621,6 +764,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
         st.setValue("main/autosaveSeconds", autosave->value());
         for (auto &[k, s] : spins) st.setValue(k, s->value());
         for (auto &[k, c] : combos) st.setValue(k, c->currentIndex());
+        m_saveColors();
         limits::reload();
         applyMediaSettings();
         emit applied();
@@ -637,6 +781,7 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
                          "audio/inactiveLines",   "audio/leadIn",     "audio/leadOut",    "audio/preferredTracks",
                          "fonts/externalDir",     "audio/device",     "main/autosaveDir", "main/autosaveSeconds",
                          "video/openWithSubs",    "grid/font",        "edit/font",        "automation/autoloadPath",
+                         "video/askResolution",   "video/visualWarningsOff",
                          "main/programFont",      "audio/karaokeFont",
                          "automation/includePath", "automation/editor", "grid/tagMark", "style/fontFilterText", "convert/style",
                          "convert/tags", "convert/newEnds", "convert/msPerChar", "convert/fps", "convert/showSettings",
@@ -650,7 +795,8 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
         if (!qEnvironmentVariableIsSet("FSED_SMOKE") && // asks nothing in a smoke test
             QMessageBox::question(this, tr("Restore defaults?"),
                                   tr("Are you sure that you want to restore the defaults? All your settings will be "
-                                     "overridden.")) != QMessageBox::Yes)
+                                     "overridden."),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
         QSettings st;
         for (const QString &k : owned) st.remove(k);
@@ -668,9 +814,19 @@ SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent) {
     list->setFixedWidth(list->sizeHintForColumn(0) + 2 * list->frameWidth() + 24);
     auto *g = new QGridLayout(this);
     g->addWidget(list, 0, 0);
-    g->addWidget(pages, 0, 1, Qt::AlignTop);
+    g->addWidget(pages, 0, 1);
     g->addWidget(bb, 1, 0, 1, 2);
     g->setColumnStretch(1, 1);
+    resize(860, std::min(720, screen()->availableGeometry().height() - 60));
+}
+
+// The wheel over a page scrolls it: a list or number box takes it only once it has the focus
+bool SettingsDialog::eventFilter(QObject *o, QEvent *e) {
+    if (e->type() == QEvent::Wheel && !static_cast<QWidget *>(o)->hasFocus()) {
+        e->ignore();
+        return true;
+    }
+    return QDialog::eventFilter(o, e);
 }
 
 // Kainote's colours page: a theme (built-in or a user's file), the window's palette, and every colour
@@ -785,7 +941,8 @@ void SettingsDialog::buildColorsPage(QFormLayout *form) {
             return;
         }
         if (theme::userThemes().contains(name) &&
-            QMessageBox::question(this, tr("Save theme"), tr("Replace the theme \"%1\"?").arg(name)) != QMessageBox::Yes)
+            QMessageBox::question(this, tr("Save theme"), tr("Replace the theme \"%1\"?").arg(name),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
         work->name = name;
         if (!theme::save(*work)) {
@@ -796,8 +953,8 @@ void SettingsDialog::buildColorsPage(QFormLayout *form) {
         refresh();
     });
     connect(remove, &QPushButton::clicked, this, [=, this] {
-        if (QMessageBox::question(this, tr("Delete theme"), tr("Delete the theme \"%1\"?").arg(work->name)) !=
-            QMessageBox::Yes)
+        if (QMessageBox::question(this, tr("Delete theme"), tr("Delete the theme \"%1\"?").arg(work->name),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
         theme::remove(work->name);
         *work = theme::builtIn(true);
@@ -805,13 +962,15 @@ void SettingsDialog::buildColorsPage(QFormLayout *form) {
         refresh();
         show();
     });
-    // OK keeps it (a user theme's file too); Cancel shows the theme of before again, and so does
-    // Restore Defaults, which leaves the themes alone
-    connect(this, &QDialog::accepted, this, [work] {
+    // OK and Apply keep it (a user theme's file too); Cancel shows the theme last kept again, and so
+    // does Restore Defaults, which leaves the themes alone
+    auto kept = std::make_shared<theme::Theme>(theme::current());
+    m_saveColors = [work, kept] {
         theme::apply(*work);
         if (work->name != "Dark" && work->name != "Light") theme::save(*work);
-    });
-    connect(this, &QDialog::finished, this, [before = theme::current()](int r) {
-        if (r != Accepted) theme::apply(before, false);
+        *kept = *work;
+    };
+    connect(this, &QDialog::finished, this, [kept](int r) {
+        if (r != Accepted) theme::apply(*kept, false);
     });
 }

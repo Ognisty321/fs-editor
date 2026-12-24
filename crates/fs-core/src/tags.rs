@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::model::fmt_f64;
+use crate::model::push_f64;
 
 /// Known tag names, longest first so prefix matching picks e.g. `fscx` over
 /// `fs`. Case matters (`K` ≠ `k`).
@@ -463,7 +463,11 @@ pub fn parse_tags(s: &str) -> Vec<Tag> {
             }
         } else {
             let end = s[i..].find('\\').map(|p| i + p).unwrap_or(b.len());
-            args = vec![s[i..end].to_string()];
+            let arg = &s[i..end];
+            args = vec![match arg.strip_prefix('(') {
+                Some(inner) => in_parentheses(inner).to_string(),
+                None => arg.to_string(),
+            }];
             i = end;
         }
         tags.push(Tag {
@@ -474,6 +478,18 @@ pub fn parse_tags(s: &str) -> Vec<Tag> {
         });
     }
     tags
+}
+
+/// The argument of a simple tag written in parentheses all the same (`\fs(20)`), from after the
+/// first one: what is between them, as Aegisub and libass read it.
+#[cold]
+fn in_parentheses(inner: &str) -> &str {
+    let mut depth = 1;
+    let close = inner.bytes().position(|b| {
+        depth += i32::from(b == b'(') - i32::from(b == b')');
+        depth == 0
+    });
+    inner[..close.unwrap_or(inner.len())].trim()
 }
 
 fn split_paren_args(name: &str, inner: &str) -> Vec<String> {
@@ -563,6 +579,7 @@ pub fn visible_text(text: &str) -> String {
         let mut block = &rest[open + 1..open + len];
         while let Some(i) = block.find("\\p") {
             block = &block[i + 2..];
+            block = block.strip_prefix('(').unwrap_or(block);
             let digits = block.bytes().take_while(u8::is_ascii_digit).count();
             if digits > 0 {
                 drawing = block[..digits].bytes().any(|b| b != b'0');
@@ -675,7 +692,8 @@ pub struct Syllable {
 }
 
 /// Split a line into karaoke syllables (like karaskel / Aegisub's karaoke
-/// mode). Text before the first `\k` forms a zero-length syllable if non-empty.
+/// mode). Text before the first `\k` forms a zero-length syllable if any of it shows; a syllable
+/// with neither time nor visible text gives its tags to the next one.
 pub fn karaoke_syllables(text: &str) -> Vec<Syllable> {
     let line = Line::parse(text);
     let mut syls: Vec<Syllable> = Vec::new();
@@ -687,22 +705,25 @@ pub fn karaoke_syllables(text: &str) -> Vec<Syllable> {
     };
     let mut pos = 0i64;
     let mut started = false;
+    let mut shows = false; // `cur` has plain text
     for b in &line.blocks {
         match b {
             Block::Override { tags, .. } => {
                 let mut other = String::new();
                 for t in tags {
                     if matches!(t.name.as_str(), "k" | "K" | "kf" | "ko") {
-                        if started || !cur.text.is_empty() {
+                        let mut text = std::mem::take(&mut cur.text);
+                        if cur.duration_ms > 0 || shows {
+                            cur.text = std::mem::take(&mut text);
                             syls.push(std::mem::take(&mut cur));
                         }
-                        started = true;
+                        (started, shows) = (true, false);
                         let cs = t.arg_f64(0).unwrap_or(0.0).max(0.0);
                         cur = Syllable {
                             start_ms: pos,
                             duration_ms: (cs * 10.0).round() as i64,
                             kind: t.name.clone(),
-                            text: String::new(),
+                            text,
                         };
                         pos += cur.duration_ms;
                     } else if t.name == "kt" {
@@ -718,7 +739,10 @@ pub fn karaoke_syllables(text: &str) -> Vec<Syllable> {
                     cur.text.push('}');
                 }
             }
-            Block::Text(t) => cur.text.push_str(t),
+            Block::Text(t) => {
+                cur.text.push_str(t);
+                shows = true;
+            }
             Block::Drawing { commands, .. } => cur.text.push_str(commands),
             Block::Comment(c) => {
                 cur.text.push('{');
@@ -851,7 +875,10 @@ pub fn write_drawing(cmds: &[DrawCmd]) -> String {
             s.push(c);
         }
         for (x, y) in pts {
-            let _ = write!(s, " {} {}", fmt_f64(*x), fmt_f64(*y));
+            s.push(' ');
+            push_f64(s, *x);
+            s.push(' ');
+            push_f64(s, *y);
         }
         last = Some(c);
     };
@@ -1030,6 +1057,51 @@ mod tests {
         assert_eq!(s[2].kind, "kf");
         assert_eq!(s[2].duration_ms, 500);
         assert_eq!(join_syllables(&s), r"{\k20}ka{\k30}{\b1}ra{\kf50}o ke");
+        let read = |text: &str| -> Vec<(i64, i64, String)> {
+            (karaoke_syllables(text).into_iter())
+                .map(|s| (s.start_ms, s.duration_ms, s.text))
+                .collect()
+        };
+        // neither time nor visible text: the tags go to the next syllable
+        let tags = r"{\pos(1,1)}{c}{\k20}ka{\k0}{\i1}{\k30}ra";
+        assert_eq!(
+            read(tags),
+            [
+                (0, 200, r"{\pos(1,1)}{c}ka".into()),
+                (200, 300, r"{\i1}ra".into())
+            ]
+        );
+        assert_eq!(read(r"{\k0}{\k20}a"), [(0, 200, "a".into())]);
+        // what shows or lasts stays a syllable, and the last one always
+        assert_eq!(read(r"x{\k20}{\k10}{\k0}").len(), 4);
+    }
+
+    #[test]
+    fn simple_tags_in_parentheses() {
+        let text =
+            r"{\fs(20)\fn(A (B))\1c( &H0000FF& )x\k(30)\bord(3\t(0,9,\fs(5)\blur2)\p(1)}m 0 0";
+        let line = Line::parse(text);
+        assert_eq!(line.to_text(), text);
+        let arg = |n: &str| line.first_tag(n).unwrap().arg(0).unwrap().to_string();
+        assert_eq!(
+            ["fs", "fn", "1c", "k", "bord"].map(arg),
+            ["20", "A (B)", "&H0000FF&", "30", "3"]
+        );
+        let inner = line.first_tag("t").unwrap().transform_tags().unwrap();
+        assert_eq!(
+            (inner[0].arg_f64(0), inner[1].arg_f64(0)),
+            (Some(5.0), Some(2.0))
+        );
+        assert!(matches!(line.blocks[1], Block::Drawing { scale: 1, .. }));
+        assert_eq!(visible_text(text), "");
+        // one changed is written the plain way
+        let mut line = line;
+        line.for_each_tag_mut(|t| {
+            if t.name == "fs" {
+                t.set_args(vec!["40".into()]);
+            }
+        });
+        assert!(line.to_text().starts_with(r"{\fs40\fn(A (B))"));
     }
 
     #[test]

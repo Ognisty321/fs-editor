@@ -43,7 +43,7 @@ jobs:
             rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
             rustup toolchain install
           }
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # not from a tag: a cache saved there is visible to that tag alone
           save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -99,7 +99,7 @@ jobs:
           sudo apt-get install -y libasound2-dev ninja-build nasm libgl1-mesa-dev libxkbcommon-dev autoconf-archive bison flex gperf zip g++-12 libxcb-cursor0
           echo "CC=gcc-12" >> "$GITHUB_ENV"
           echo "CXX=g++-12" >> "$GITHUB_ENV"
-      - uses: jurplel/install-qt-action@v4
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: '6.12.*'
           modules: qtshadertools
@@ -115,7 +115,7 @@ jobs:
             rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
             rustup toolchain install
           }
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # the media tests' folder, and those Corrosion gives cargo for the program
           workspaces: |
@@ -163,26 +163,34 @@ jobs:
       - name: Dictionaries
         shell: bash
         run: python -I tools/dictionaries.py "$RUNNER_TEMP/dictionaries"
+      - name: Licences of the Rust crates
+        shell: bash
+        run: python -I tools/licences.py "$RUNNER_TEMP/rust-crates.txt"
       - name: Configure
         shell: bash
-        run: cd app && cmake --preset ${{ matrix.preset }} -DFS_DEPS_DIR="$FS_DEPS_DIR" -DFS_DICTIONARIES_DIR="$RUNNER_TEMP/dictionaries"
+        run: cd app && cmake --preset ${{ matrix.preset }} -DFS_DEPS_DIR="$FS_DEPS_DIR" -DFS_DICTIONARIES_DIR="$RUNNER_TEMP/dictionaries" -DFS_CRATE_LICENCES="$RUNNER_TEMP/rust-crates.txt"
       - name: Build
         shell: bash
         run: cmake --build app/build-${{ matrix.preset }} --config Release
       - name: Package
         shell: bash
         run: cd app/build-${{ matrix.preset }} && cpack -C Release
-      - name: Check package dictionaries
+      # The runner has the Visual C++ runtime installed, so a ZIP without it would still start here.
+      - name: Check package contents
         shell: bash
         run: |
           python -I -c '
           import sys, zipfile
           names = zipfile.ZipFile(sys.argv[1]).namelist()
-          need = ["pl_PL.aff", "pl_PL.dic", "en_US.aff", "en_US.dic", "th_pl_PL_v2.idx", "th_pl_PL_v2.dat", "th_en_US_v2.idx", "th_en_US_v2.dat"]
-          missing = [f for f in need if not any(n.endswith("/bin/dictionaries/" + f) for n in names)]
+          words = ["pl_PL.aff", "pl_PL.dic", "en_US.aff", "en_US.dic", "th_pl_PL_v2.idx", "th_pl_PL_v2.dat", "th_en_US_v2.idx", "th_en_US_v2.dat"]
+          texts = ["qt-LGPL-3.0", "qt-GPL-3.0", "ffmpeg", "libass", "fribidi", "freetype", "harfbuzz", "bestsource", "rust-crates"]
+          need = ["bin/dictionaries/" + f for f in words] + ["licenses/" + f + ".txt" for f in texts]
+          if sys.argv[2] == "Windows":
+              need += ["bin/" + f for f in ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"]]
+          missing = [f for f in need if not any(n.endswith("/" + f) for n in names)]
           print("missing:", missing or "none")
           sys.exit(bool(missing))
-          ' app/build-${{ matrix.preset }}/*.zip
+          ' app/build-${{ matrix.preset }}/*.zip "$RUNNER_OS"
       # The packaged program started through its smoke hooks (tools/smoke.sh): the window with a
       # file, a dummy video with audio, every dialog a menu command opens, the update offer.
       - name: Unpack package

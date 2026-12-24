@@ -333,7 +333,8 @@ pub enum SubtitleRead {
 }
 
 /// One embedded subtitle stream as file text plus its extension: an ASS
-/// script for ASS/SSA streams, SRT for the rest.
+/// script for ASS/SSA streams, SRT for the rest. In a file with video the times count from its
+/// first frame, as [`Video::timestamps_ms`] do.
 pub fn extract_subtitles(path: &Path, index: i32) -> Result<(String, &'static str)> {
     extract_subtitles_with(path, index, SubtitleRead::Auto, |_, _| true)
 }
@@ -440,7 +441,7 @@ pub fn attached_fonts(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         .collect())
 }
 
-/// Chapters of a Matroska/MP4 file, as (start in ms, title), by start.
+/// Chapters of a Matroska/MP4 file, as (start in ms from the video's first frame, title), by start.
 pub fn chapters(path: &Path) -> Result<Vec<(i64, String)>> {
     if script_kind(path).is_some() {
         return Ok(Vec::new());

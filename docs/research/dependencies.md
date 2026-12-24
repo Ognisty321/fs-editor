@@ -4,6 +4,27 @@ Status: researched on **2026-10-13**. Versions come from the upstream release pa
 
 The project is licensed **BSD-3-Clause**, so the licence column matters. Every C/C++ dependency with a copyleft licence (Qt LGPLv3, FFmpeg LGPL, FriBidi LGPL) must be **linked dynamically** (or relinking must be made possible). The FFmpeg `gpl` / `nonfree` features must stay **off**.
 
+## Update of 2026-12-24
+
+Checked again before the release after 0.1.5, against the same sources.
+
+| Component | 2026-12-11 | Now | Notes |
+|---|---|---|---|
+| Polish dictionary (sjp.pl) | 20261101 | **20261204** | sjp.pl had removed the old file, so the 0.1.5 packages carry LibreOffice's older copy |
+| cc | 1.13.0 | **1.15.0** | build only |
+| libc | 0.2.191 | **0.2.192** | |
+| roxmltree | 0.21.2 | **0.21.3** | no more quadratic time on hostile XML (TTXT files) |
+| thiserror | 2.0.21 | **2.0.24** | |
+| Tabler Icons | 3.49.0 | **3.61.0** | of the icons used here, `history` is redrawn |
+| rust-cache, install-qt-action | `v2`, `v4` | **v2.9.3, v4.5.0**, by commit | they run in the job that builds the release |
+
+Everything else is the newest there is, but for these, each waiting for somebody else:
+
+* **PCRE2 10.46** comes inside `pcre2-sys` 0.2.10, the newest of that crate; upstream is at 10.50, which fixes three faults in the JIT compiler and its stack. They need a hostile *pattern*, and patterns come only from the user's own find and replace and from Lua scripts, which can run anything anyway. To be raised as soon as the crate brings it ([rust-pcre2 issue 59](https://github.com/BurntSushi/rust-pcre2/issues/59)).
+* **HarfBuzz 15.2.0** fixes crashes and hangs with malformed fonts and is not in vcpkg yet ([pull request 55795](https://github.com/microsoft/vcpkg/pull/55795)). The vcpkg baseline moves when it is: until then a newer one changes no library here.
+* **ttf-parser** is unmaintained (RUSTSEC-2026-0192, no fault known); `skrifa` is the replacement its notice names.
+* Qt 6.12.2 (fixes for hostile fonts and HTTP/2) is not out; CI takes the newest 6.12 patch by itself.
+
 ## Update of 2026-12-11
 
 Every dependency was checked again against its upstream (the vcpkg `master` ports tree at commit `ef452ad5f59c10e9b3873bc2dd9654c3dccad365` of 2026-12-10, the crates.io index, the GitHub release pages and `download.qt.io`). The choices of section 0 stand; the versions below are the ones in use now, and the rest of this document is the research of 2026-10-13 as it was.

@@ -32,6 +32,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTimer>
@@ -63,7 +64,7 @@ void MainWindow::buildFileMenu(Menus &menus) {
     auto tab = [this] { return current(); };
 
     auto *file = menus.file = barMenu(tr("&File"));
-    add("openSubs", tr("Open subtitles"), QKeySequence("Ctrl+O"), file, [this] {
+    add("openSubs", tr("Open subtitles..."), QKeySequence("Ctrl+O"), file, [this] {
         const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open subtitles"),
                                                                 QSettings().value("main/lastDir").toString(), kSubsFilter);
         if (!files.isEmpty()) openFiles(files);
@@ -95,7 +96,7 @@ void MainWindow::buildFileMenu(Menus &menus) {
         if (!maybeSave(tab())) return;
         if (const int i = pickTrack(tracks, tr("Subtitles to load:")); i >= 0) tab()->openEmbedded(video, i);
     });
-    add("saveTranslation", tr("Save translation"), {}, file, [=, this] {
+    add("saveTranslation", tr("Save translation..."), {}, file, [=, this] {
         // a name of its own: Enter in the dialog must not replace the file with both texts
         const QFileInfo fi(tab()->path());
         const QString start = fi.fileName().isEmpty() ? QString() : fi.dir().filePath(fi.completeBaseName() + ".translation.ass");
@@ -330,7 +331,7 @@ void MainWindow::buildFileMenu(Menus &menus) {
     videoName->setCheckable(true);
     videoName->setChecked(QSettings().value("main/saveWithVideoName").toBool());
     connect(videoName, &QAction::toggled, this, [](bool on) { QSettings().setValue("main/saveWithVideoName", on); });
-    add("openAutosave", tr("Open autosave"), {}, file, [this] {
+    add("openAutosave", tr("Open autosave..."), {}, file, [this] {
         AutosaveDialog d(this);
         if (d.exec() != QDialog::Accepted || d.chosen().isEmpty()) return;
         // as an unsaved script: Save asks where, not into the autosave folder that gets cleaned, and
@@ -376,10 +377,12 @@ void MainWindow::buildFileMenu(Menus &menus) {
         if (path.isEmpty()) return;
         int front = 0;
         const QStringList files = sessionFiles(&front);
-        QFile f(path);
+        // beside the old file and then in its place: a full disk leaves the old one whole
+        QSaveFile f(path);
         if (!f.open(QIODevice::WriteOnly) ||
             f.write(QJsonDocument(QJsonObject{{"files", QJsonArray::fromStringList(files)}, {"current", front}})
-                        .toJson()) < 0)
+                        .toJson()) < 0 ||
+            !f.commit())
             return error(f.errorString());
         QSettings().setValue("main/sessionDir", QFileInfo(path).absolutePath());
         status(tr("Session saved: %1").arg(QFileInfo(path).fileName()));
@@ -418,7 +421,7 @@ void MainWindow::buildFileMenu(Menus &menus) {
             if (d.exec() != SettingsDialog::Restored) break;
         }
     });
-    add("hotkeys", tr("Hotkeys..."), {}, file, [this] { editHotkeys(); });
+    add("hotkeys", tr("Hotkeys"), {}, file, [this] { editHotkeys(); });
     add("exit", tr("Exit"), QKeySequence("Alt+F4"), file, [this] { close(); });
 }
 

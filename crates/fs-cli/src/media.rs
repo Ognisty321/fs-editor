@@ -195,7 +195,7 @@ pub fn run(cmd: MediaCmd) -> Result<ExitCode> {
                 let ms = fr.time_at_frame(n, TimeType::Exact);
                 r.blend(ms, w, h, (w, h), &mut rgba)?;
             }
-            std::fs::write(&output, png_rgba(w as u32, h as u32, &rgba))?;
+            crate::write_file(&output, &png_rgba(w as u32, h as u32, &rgba))?;
             eprintln!(
                 "frame {n} ({}) -> {}",
                 Time(fr.time_at_frame(n, TimeType::Exact)).to_hms_ms(),
@@ -264,7 +264,7 @@ pub fn run(cmd: MediaCmd) -> Result<ExitCode> {
 
 fn write_or_print(output: Option<PathBuf>, s: &str) -> Result<()> {
     match output {
-        Some(o) => std::fs::write(o, s)?,
+        Some(o) => crate::write_file(&o, s.as_bytes())?,
         None => print!("{s}"),
     }
     Ok(())

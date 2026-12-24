@@ -3,6 +3,7 @@
 
 #include <QDialog>
 
+class QLabel;
 class TabPanel;
 class QTreeWidget;
 
@@ -16,4 +17,5 @@ private:
     void refresh();
     TabPanel *m_tab;
     QTreeWidget *m_list;
+    QLabel *m_empty; // in the list, while there is nothing
 };

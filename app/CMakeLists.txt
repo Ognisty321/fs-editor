@@ -150,6 +150,26 @@ endif()
 install(TARGETS fsed BUNDLE DESTINATION . RUNTIME DESTINATION bin)
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../crates/fs-automation/automation DESTINATION bin)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY.md DESTINATION .)
+# the licence texts of what the package carries, the files THIRD_PARTY.md names
+install(FILES licenses/LGPL-3.0.txt DESTINATION licenses RENAME qt-LGPL-3.0.txt)
+install(FILES licenses/GPL-3.0.txt DESTINATION licenses RENAME qt-GPL-3.0.txt) # the LGPL adds to it
+install(FILES icons/LICENSE DESTINATION licenses RENAME tabler-icons.txt)
+set(fs_vendor ${CMAKE_CURRENT_SOURCE_DIR}/../crates/fs-automation/vendor)
+install(FILES ${fs_vendor}/lpeg/LICENSE DESTINATION licenses RENAME lpeg.txt)
+install(FILES ${fs_vendor}/luabins/COPYRIGHT DESTINATION licenses RENAME luabins.txt)
+install(FILES ${fs_vendor}/luajit/COPYRIGHT DESTINATION licenses RENAME luajit.txt)
+file(GLOB fs_ports ${FS_DEPS_DIR}/share/*/copyright)
+list(FILTER fs_ports EXCLUDE REGEX "/(vcpkg-[a-z-]+|pkgconf|ffmpeg-bin2c)/copyright$") # build tools
+foreach(text IN LISTS fs_ports)
+    cmake_path(GET text PARENT_PATH port)
+    cmake_path(GET port FILENAME port)
+    install(FILES ${text} DESTINATION licenses RENAME ${port}.txt)
+endforeach()
+set(FS_CRATE_LICENCES "" CACHE FILEPATH "The file tools/licences.py writes: the Rust crates' licence texts")
+if(FS_CRATE_LICENCES)
+    file(TO_CMAKE_PATH "${FS_CRATE_LICENCES}" fs_crate_licences)
+    install(FILES ${fs_crate_licences} DESTINATION licenses RENAME rust-crates.txt)
+endif()
 # the dictionaries and thesauri tools/dictionaries.py fetches, where the spell checker looks by default
 set(FS_DICTIONARIES_DIR "" CACHE PATH "Folder of the Hunspell dictionaries and thesauri a package carries")
 if(FS_DICTIONARIES_DIR)
@@ -158,6 +178,10 @@ if(FS_DICTIONARIES_DIR)
 endif()
 if(WIN32)
     install(FILES ${FS_DEP_DLLS} DESTINATION bin)
+    # the Visual C++ runtime, which a Windows without its redistributable package lacks
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+    set(CMAKE_INSTALL_UCRT_LIBRARIES FALSE) # part of Windows since 10
+    include(InstallRequiredSystemLibraries)
 elseif(NOT APPLE)
     install(DIRECTORY ${FS_DEPS_DIR}/lib/ DESTINATION lib FILES_MATCHING PATTERN "*.so*"
         PATTERN "libharfbuzz-*" EXCLUDE PATTERN "libbrotlienc*" EXCLUDE PATTERN "libpkgconf*" EXCLUDE)
@@ -171,7 +195,12 @@ elseif(NOT APPLE)
     endif()
 endif()
 # shortcut: on macOS the vcpkg dylibs are not copied into the bundle yet; add with the macOS package job.
-qt_generate_deploy_app_script(TARGET fsed OUTPUT_SCRIPT FS_DEPLOY_SCRIPT NO_UNSUPPORTED_PLATFORM_ERROR)
+# no opengl32sw.dll: 20 MB for Qt's OpenGL in software, and the views draw with Direct3D
+if(WIN32)
+    set(fs_deploy_options DEPLOY_TOOL_OPTIONS --no-opengl-sw)
+endif()
+qt_generate_deploy_app_script(TARGET fsed OUTPUT_SCRIPT FS_DEPLOY_SCRIPT NO_UNSUPPORTED_PLATFORM_ERROR
+    ${fs_deploy_options})
 install(SCRIPT ${FS_DEPLOY_SCRIPT})
 if(NOT WIN32 AND NOT APPLE)
     # Unpackers that skip zip symlinks leave 20-byte text stubs ("libQt6Widgets.so.6: file too short"):

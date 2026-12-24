@@ -169,7 +169,10 @@ void AudioView::paintOverlay(QPainter &p) {
     for (qint64 t = l / step * step; t <= r; t += step) {
         const int x = b.xOf(t);
         p.drawLine(x, RulerH - 6, x, RulerH);
-        p.drawText(x + 2, RulerH - 7, fs::fmtTime(t).mid(2, 5));
+        QString label = QString::asprintf("%02lld:%02lld", t / 60000 % 60, t / 1000 % 60);
+        if (t >= 3600000) label.prepend(QString::number(t / 3600000) + ':');
+        if (step < 1000) label += QString(".%1").arg(t / 100 % 10);
+        p.drawText(x + 2, RulerH - 7, label);
     }
     if (!b.m_audio) {
         if (b.opening()) paintIndexing(p);
@@ -184,7 +187,7 @@ void AudioView::paintOverlay(QPainter &p) {
     }
     auto *video = b.m_tab->video();
     // Aegisub's Keyframes in Dialogue Mode and in Karaoke Mode
-    if (video->hasVideo() && st.value(b.m_karaoke ? "audio/drawKeyframesKaraoke" : "audio/drawKeyframes", true).toBool()) {
+    if (video->hasTimes() && st.value(b.m_karaoke ? "audio/drawKeyframesKaraoke" : "audio/drawKeyframes", true).toBool()) {
         p.setPen(QPen(col(theme::AudioKeyframe), 1, Qt::DashLine));
         for (qint64 kf : b.m_tab->keyframes()) {
             const qint64 t = video->timeAtStart(kf); // where snapping puts a line
@@ -197,7 +200,7 @@ void AudioView::paintOverlay(QPainter &p) {
     // and two lines for every one of them: the work of a view's width whatever the script holds,
     // and, as in Aegisub's style ranges, no darker where lines overlap.
     const auto &inactive = b.inactiveLines();
-    const qint64 linkedAt = b.m_linkMarker == 1 ? b.m_selStart : b.m_selEnd;
+    const qint64 linkedAt = b.m_linkAt;
     m_cover.assign(size_t(w) + 1, 0); // +1 at a covered run's first column, -1 after its last
     m_edge.assign(size_t(w), 0);
     for (size_t k = 0; k < inactive.size(); ++k) {
@@ -350,6 +353,9 @@ void AudioView::mousePressEvent(QMouseEvent *e) {
     m_pressX = x;
     m_pressLeft = b.m_left;
     m_hoverX = -1;
+    m_dragAll = false;
+    m_moveFrom = {b.m_selStart, b.m_selEnd};
+    m_pressMulti = b.m_multi;
     b.m_dragId++;
     if (y < RulerH) {
         if (e->button() == Qt::RightButton) {
@@ -360,8 +366,10 @@ void AudioView::mousePressEvent(QMouseEvent *e) {
         }
         return;
     }
-    const bool ctrl = e->modifiers() & Qt::ControlModifier;
-    const int nearMarker = std::abs(b.xOf(b.m_selStart) - x) < 6 ? 1 : std::abs(b.xOf(b.m_selEnd) - x) < 6 ? 2 : 0;
+    const bool ctrl = e->modifiers() & Qt::ControlModifier, snapToggle = e->modifiers() & Qt::ShiftModifier;
+    // the nearer of the line's two markers, when one is under the mouse
+    const int toStart = std::abs(b.xOf(b.m_selStart) - x), toEnd = std::abs(b.xOf(b.m_selEnd) - x);
+    const int nearMarker = std::min(toStart, toEnd) >= 6 ? 0 : toStart <= toEnd ? 1 : 2;
     if (e->button() == Qt::LeftButton && ctrl && nearMarker) {
         // the other lines starting or ending on the marker move with it (Aegisub's Ctrl+drag), so a
         // boundary two lines share stays shared; drawn along, written on the commit
@@ -369,6 +377,7 @@ void AudioView::mousePressEvent(QMouseEvent *e) {
         b.m_linkStarts.clear();
         b.m_linkEnds.clear();
         b.m_linkMarker = nearMarker;
+        b.m_linkAt = at;
         const auto spans = b.m_tab->s().row_spans();
         for (size_t i = 0; i < spans.size(); ++i) {
             if (int(i) == b.m_tab->active()) continue;
@@ -378,16 +387,18 @@ void AudioView::mousePressEvent(QMouseEvent *e) {
         m_drag = nearMarker;
         return;
     }
+    // the middle button, or Shift with the left one, on the boundary of two syllables joins them (Kainote)
+    if (b.m_karaoke && (e->button() == Qt::MiddleButton || (e->button() == Qt::LeftButton && e->modifiers() == Qt::ShiftModifier)))
+        for (size_t k = 1; k < b.m_syl.size(); ++k)
+            if (std::abs(b.xOf(b.m_syl[k].start) - x) < 5) {
+                b.writeProposedSplit();
+                b.m_tab->s().kara_join(size_t(b.m_tab->active()), k);
+                b.m_tab->changed(TabPanel::FromAudio);
+                b.karaokeChanged();
+                return;
+            }
     if (e->button() == Qt::MiddleButton || (e->button() == Qt::LeftButton && ctrl)) {
         if (b.m_karaoke && e->button() == Qt::MiddleButton) {
-            for (size_t k = 1; k < b.m_syl.size(); ++k)
-                if (std::abs(b.xOf(b.m_syl[k].start) - x) < 5) {
-                    b.writeProposedSplit();
-                    b.m_tab->s().kara_join(size_t(b.m_tab->active()), k);
-                    b.m_tab->changed(TabPanel::FromAudio);
-                    b.karaokeChanged();
-                    return;
-                }
             for (size_t k = 0; k < b.m_syl.size(); ++k)
                 if (t >= b.m_syl[k].start && t < b.m_syl[k].end) {
                     b.play(b.m_syl[k].start, b.m_syl[k].end);
@@ -402,8 +413,6 @@ void AudioView::mousePressEvent(QMouseEvent *e) {
         // Alt+drag moves the whole line (Aegisub)
         m_drag = 5;
         m_pressT = t;
-        m_moveFrom = {b.m_selStart, b.m_selEnd};
-        b.m_multi |= 4;
         return;
     }
     if (b.m_karaoke && !b.m_syl.empty()) {
@@ -468,29 +477,47 @@ void AudioView::mousePressEvent(QMouseEvent *e) {
         if (at >= 0) b.m_activeSyl = at;
         // a click only picks the syllable (Aegisub, Kainote), a right click plays it too; the
         // line's own markers still drag
-        if (std::abs(b.xOf(b.m_selStart) - x) >= 6 && std::abs(b.xOf(b.m_selEnd) - x) >= 6) {
+        if (!nearMarker) {
             if (e->button() == Qt::RightButton && size_t(b.m_activeSyl) < b.m_syl.size())
                 b.play(b.m_syl[size_t(b.m_activeSyl)].start, b.m_syl[size_t(b.m_activeSyl)].end);
             overlayChanged();
             return;
         }
     }
-    const bool snapToggle = e->modifiers() & Qt::ShiftModifier;
-    if (std::abs(b.xOf(b.m_selStart) - x) < 6) m_drag = 1;
-    else if (std::abs(b.xOf(b.m_selEnd) - x) < 6) m_drag = 2;
-    else if (e->button() == Qt::LeftButton) {
+    // As in Aegisub a marker that passes the line's other one changes places with it, so nothing
+    // clicked makes a line of no length. The syllables' line keeps its end where it is grabbed.
+    if (e->button() == Qt::RightButton && !(b.m_karaoke && nearMarker)) {
+        m_drag = 2; // the end goes here, near the start too, and that of the other selected lines
+        b.m_multi |= 2;
+        m_dragAll = true;
+        moveMarker(b.snap(t, snapToggle));
+    } else if (nearMarker) {
+        m_drag = nearMarker;
+        // the start is put where the click is at once, the end is only grabbed
+        if (nearMarker == 1 && e->button() == Qt::LeftButton) moveMarker(b.snap(t, snapToggle));
+    } else if (e->button() == Qt::LeftButton && !b.m_settings.value("audio/dragTiming", true).toBool()) {
+        m_drag = 1; // Aegisub without its drag timing: the start goes here and is what a drag moves on
+        b.m_multi |= 1;
+        m_dragAll = true;
+        moveMarker(b.snap(t, snapToggle));
+    } else if (e->button() == Qt::LeftButton) {
         // away from the markers the start goes here, and a drag times the line from scratch
         // (Aegisub's drag timing, Kainote)
         m_drag = 4;
-        m_pressT = b.snap(t, snapToggle);
+        m_pressT = b.m_multiStart = b.snap(t, snapToggle);
         b.m_multi |= 1;
-        b.setSelection(m_pressT, std::max(b.m_selEnd, m_pressT), true);
-    } else if (e->button() == Qt::RightButton) {
-        m_drag = 2;
-        b.m_multi |= 2;
-        b.setSelection(b.m_selStart, std::max(b.m_selStart, b.snap(t, snapToggle)), true);
+        b.setSelection(std::min(m_pressT, b.m_selEnd), std::max(m_pressT, b.m_selEnd), true);
     }
     overlayChanged();
+}
+
+// The marker held goes to `t`, the other one stays where it was at the press.
+void AudioView::moveMarker(qint64 t) {
+    auto &b = *m_box;
+    const qint64 fixed = m_drag == 1 ? m_moveFrom.second : m_moveFrom.first;
+    if (m_dragAll) (m_drag == 1 ? b.m_multiStart : b.m_multiEnd) = t;
+    if (b.m_linkMarker) b.m_linkAt = t;
+    b.setSelection(std::min(t, fixed), std::max(t, fixed), true);
 }
 
 void AudioView::mouseMoveEvent(QMouseEvent *e) {
@@ -515,18 +542,21 @@ void AudioView::mouseMoveEvent(QMouseEvent *e) {
     const bool snapToggle = e->modifiers() & Qt::ShiftModifier;
     if (m_drag == 3) {
         b.setLeft(m_pressLeft - qint64((x - m_pressX) * b.m_msPerPx));
-    } else if (m_drag == 1) {
-        b.setSelection(std::min(b.snap(t, snapToggle), b.m_selEnd), b.m_selEnd, true);
-    } else if (m_drag == 2) {
-        b.setSelection(b.m_selStart, std::max(b.snap(t, snapToggle), b.m_selStart), true);
+    } else if (m_drag == 1 || m_drag == 2) {
+        moveMarker(std::max<qint64>(0, b.snap(t, snapToggle)));
     } else if (m_drag == 4) {
         if (std::abs(x - m_pressX) > b.m_settings.value("audio/dragSensitivity", 3).toInt()) {
             b.m_multi |= 2;
-            const qint64 u = b.snap(t, snapToggle);
+            const qint64 u = b.m_multiEnd = std::max<qint64>(0, b.snap(t, snapToggle));
             b.setSelection(std::min(m_pressT, u), std::max(m_pressT, u), true);
         }
     } else if (m_drag == 5) {
-        const qint64 d = std::max(t - m_pressT, -m_moveFrom.first);
+        // whichever end comes near something first takes the line there
+        qint64 d = t - m_pressT;
+        d += b.snapBy({m_moveFrom.first + d, m_moveFrom.second + d}, snapToggle, true);
+        d = std::max(d, -m_moveFrom.first);
+        b.m_multi |= 4;
+        b.m_multiBy = d;
         b.setSelection(m_moveFrom.first + d, m_moveFrom.second + d, true);
     } else if (m_drag == 6) {
         b.m_tab->seekVideo(t);
@@ -543,7 +573,14 @@ void AudioView::mouseMoveEvent(QMouseEvent *e) {
 void AudioView::mouseReleaseEvent(QMouseEvent *) {
     auto &b = *m_box;
     m_edgeTimer.stop();
-    if ((m_drag == 1 || m_drag == 2 || m_drag == 4 || m_drag == 5) && b.m_autoCommit && b.m_selModified) b.commit();
+    if (m_drag == 1 || m_drag == 2 || m_drag == 4 || m_drag == 5) {
+        // a press that moved nothing takes no line along with a change that comes later
+        if (m_moveFrom == std::pair(b.m_selStart, b.m_selEnd)) {
+            b.m_multi = m_pressMulti;
+            if (!b.m_selModified) b.m_linkMarker = 0;
+        }
+        if (b.m_autoCommit && b.m_selModified) b.commit();
+    }
     m_drag = 0;
 }
 
@@ -583,6 +620,8 @@ AudioBox::AudioBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     m_autoCommit = st.value("autoCommit", true).toBool();
     m_nextOnCommit = st.value("nextOnCommit", true).toBool(); // on in Aegisub and Kainote
     m_autoScroll = st.value("autoScroll", true).toBool();
+    // following playback was a part of it: whoever turned it off keeps both off
+    if (!st.contains("followPlayback")) st.setValue("followPlayback", m_autoScroll);
     m_spectrum = st.value("spectrum", false).toBool();
     m_enhance = st.value("enhance", false).toBool();
 
@@ -644,6 +683,7 @@ AudioBox::AudioBox(TabPanel *tab) : QWidget(tab), m_tab(tab) {
     connect(m_volume, &QSlider::valueChanged, this, [this](int v) {
         QSettings().setValue("audio/volume", v);
         setVolume(v / 100.0f);
+        emit volumeChanged(v);
     });
     connect(m_link, &QToolButton::toggled, this, [](bool on) { QSettings().setValue("audio/link", on); });
     m_timer = new QTimer(this);
@@ -700,10 +740,10 @@ QWidget *AudioBox::buttonRow() {
     btn("■", tr("Stop playback"), "audioStop")->setIcon(icon("player-stop-filled", teal));
     btn("|◀", tr("Play before the mark"), "audioBeforeMark", true)->setIcon(icon("arrow-bar-left", teal));
     btn("▶|", tr("Play after the mark"), "audioAfterMark")->setIcon(icon("arrow-bar-right", teal));
-    btn("◁s", tr("Play 500 ms before the start time"), "audioBefore500", true);
-    btn("s▷", tr("Play 500 ms after the start time"), "audioFirst500");
-    btn("◁e", tr("Play 500 ms before the end time"), "audioLast500");
-    btn("e▷", tr("Play 500 ms after the end time"), "audioAfter500");
+    btn("◁s", tr("Play 500 ms before the start time"), "audioBefore500", true)->setIcon(icon("play-to-start", teal));
+    btn("s▷", tr("Play 500 ms after the start time"), "audioFirst500")->setIcon(icon("play-from-start", teal));
+    btn("◁e", tr("Play 500 ms before the end time"), "audioLast500")->setIcon(icon("play-to-end", teal));
+    btn("e▷", tr("Play 500 ms after the end time"), "audioAfter500")->setIcon(icon("play-from-end", teal));
     btn("▶▶", tr("Play to the end"), "audioToEnd")->setIcon(icon("player-skip-forward", teal));
     btn("+in", tr("Add lead-in to the active line"), "audioLeadIn", true)->setIcon(icon("arrow-autofit-left", green));
     btn("+out", tr("Add lead-out to the active line"), "audioLeadOut")->setIcon(icon("arrow-autofit-right", green));
@@ -712,9 +752,9 @@ QWidget *AudioBox::buttonRow() {
     h->addSpacing(8);
     toggle("K", tr("Enable / disable karaoke creation"), &m_karaoke, "karaoke", [this] { karaokeChanged(); })->setIcon(icon("microphone", teal));
     toggle("Ks", tr("Enable / disable automatic splitting of syllables"), &m_autoSplit, "autoSplit", [] {})->setIcon(icon("wave-saw-tool", teal));
-    toggle("AC", tr("Automatically apply changes"), &m_autoCommit, "autoCommit", [] {});
+    toggle("AC", tr("Automatically apply changes"), &m_autoCommit, "autoCommit", [] {})->setIcon(icon("check-auto", teal));
     toggle("NL", tr("Go to the next line after applying changes"), &m_nextOnCommit, "nextOnCommit", [] {})->setIcon(icon("arrow-down-bar", teal));
-    toggle("AS", tr("Automatic scrolling to the active line"), &m_autoScroll, "autoScroll", [] {});
+    toggle("AS", tr("Automatic scrolling to the active line"), &m_autoScroll, "autoScroll", [] {})->setIcon(icon("arrow-autofit-width", teal));
     m_spectrumToggle = toggle("Sp", tr("Spectrum mode"), &m_spectrum, "spectrum", [this] { m_view->dataChanged(); });
     m_spectrumToggle->setIcon(icon("chart-histogram", teal));
     toggle("En", tr("Enhance speech frequencies in the spectrum"), &m_enhance, "enhance", [this] { m_view->dataChanged(); })->setIcon(icon("music-bolt", teal));
@@ -905,6 +945,9 @@ void AudioBox::stop() {
     m_view->overlayChanged();
 }
 
+int AudioBox::volume() const { return m_volume->value(); }
+void AudioBox::changeVolume(int v) { m_volume->setValue(v); }
+
 bool AudioBox::playing() const { return m_audio && (*m_audio)->playing(); }
 qint64 AudioBox::positionMs() const { return m_audio ? (*m_audio)->position_ms() : -1; }
 void AudioBox::setVolume(float v) {
@@ -914,40 +957,60 @@ void AudioBox::setVolume(float v) {
 void AudioBox::tick() {
     if (!playing()) m_timer->stop();
     const qint64 p = positionMs();
-    if (m_autoScroll && p > msAt(m_view->width())) setLeft(p - qint64(m_view->width() * m_msPerPx / 8));
+    // Aegisub's "Lock scroll on cursor"
+    if (m_settings.value("audio/followPlayback", true).toBool() && p > msAt(m_view->width())) setLeft(p - qint64(m_view->width() * m_msPerPx / 8));
     m_view->overlayChanged();
 }
 
 void AudioBox::playSelection() { play(m_selStart, m_selEnd); }
 
+// What the play commands are about: the active syllable in karaoke mode, else the line (Aegisub's
+// primary playback range)
+std::pair<qint64, qint64> AudioBox::playRange() const {
+    if (m_karaoke && size_t(m_activeSyl) < m_syl.size()) return {m_syl[m_activeSyl].start, m_syl[m_activeSyl].end};
+    return {m_selStart, m_selEnd};
+}
+
 // Kainote's mark play time
 qint64 AudioBox::markPlayMs() const { return m_settings.value("audio/markPlayMs", 1000).toLongLong(); }
 
-qint64 AudioBox::snap(qint64 ms, bool toggle) const {
+qint64 AudioBox::snap(qint64 ms, bool toggle) const { return ms + snapBy({ms}, toggle); }
+
+// How far to move times that go together so that the one nearest to something is on it; 0 when none
+// is near. moved: the selected lines go along, so their boundaries are nothing to snap to.
+qint64 AudioBox::snapBy(std::initializer_list<qint64> times, bool toggle, bool moved) const {
     const QSettings &st = m_settings;
     const bool kf = st.value("audio/snapKeyframes", false).toBool() != toggle;
     const bool lines = st.value("audio/snapLines", false).toBool() != toggle;
     const qint64 range = qint64(st.value("audio/snapDistance", 8).toInt() * m_msPerPx);
-    qint64 best = ms, bestD = range + 1;
+    if (!kf && !lines) return 0;
+    qint64 best = 0, bestD = range + 1;
     auto consider = [&](qint64 t) {
-        if (std::abs(t - ms) < bestD) {
-            bestD = std::abs(t - ms);
-            best = t;
-        }
+        for (const qint64 ms : times)
+            if (std::abs(t - ms) < bestD) {
+                bestD = std::abs(t - ms);
+                best = t - ms;
+            }
     };
-    if (kf && m_tab->video()->hasVideo()) {
+    if (kf && m_tab->video()->hasTimes())
         for (qint64 f : m_tab->keyframes()) consider(m_tab->video()->timeAtStart(f)); // Aegisub's markers
+    if (kf && m_tab->video()->hasVideo()) {
         // and the start and end of the frame shown (Aegisub)
         const qint64 f = m_tab->video()->frame();
         consider(m_tab->video()->timeAtStart(f));
         consider(m_tab->video()->timeAtEnd(f));
     }
-    if (lines)
-        for (const auto &[start, end] : inactiveLines()) {
-            consider(start);
-            consider(end);
+    if (lines) {
+        const auto &inactive = inactiveLines();
+        const auto sel = moved ? m_tab->selection() : std::vector<size_t>();
+        const std::unordered_set<size_t> along(sel.begin(), sel.end());
+        for (size_t k = 0; k < inactive.size(); ++k) {
+            if (!along.empty() && along.contains(m_inactiveRows[k])) continue;
+            consider(inactive[k].first);
+            consider(inactive[k].second);
         }
-    return bestD <= range ? best : ms;
+    }
+    return best;
 }
 
 // Aegisub's inactive lines: none (0), the previous (1), the previous and next (2) or all the other
@@ -1045,7 +1108,7 @@ void AudioBox::commit() {
     auto r = m_tab->s().row(size_t(row));
     if (r.start != m_selStart || r.end != m_selEnd) {
         const auto amend = fs::Utf8(QString("audio-%1").arg(m_dragId));
-        const qint64 shift = m_selStart - r.start; // of a line moved whole
+
         // karaoke: the outer syllables take the change, the others keep their place (Aegisub); a
         // line moved whole keeps its syllables as they are
         if (m_karaoke && m_selEnd - m_selStart != r.end - r.start) {
@@ -1057,7 +1120,7 @@ void AudioBox::commit() {
         }
         if (m_linkMarker) {
             // the lines a Ctrl+drag took along, in the same step; one dragged past its other end turns
-            const qint64 at = m_linkMarker == 1 ? m_selStart : m_selEnd;
+            const qint64 at = m_linkAt;
             std::map<size_t, std::pair<qint64, qint64>> times;
             const auto spans = m_tab->s().row_spans();
             for (size_t i : m_linkStarts)
@@ -1076,14 +1139,14 @@ void AudioBox::commit() {
         // drag on from it or a right click its end, Alt+drag moved them along
         if (const auto sel = m_tab->selection(); m_multi && sel.size() > 1) {
             const auto spans = m_tab->s().row_spans();
-            const qint64 by = m_multi & 4 ? shift : 0;
+            const qint64 by = m_multi & 4 ? m_multiBy : 0;
             std::vector<size_t> rows;
             std::vector<rust::String> values;
             for (size_t i : sel) {
                 if (int(i) == row || i >= spans.size()) continue;
                 qint64 s = spans[i].start + by, e = spans[i].end + by;
-                if (m_multi & 1) s = m_selStart;
-                if (m_multi & 2) e = m_selEnd;
+                if (m_multi & 1) s = m_multiStart;
+                if (m_multi & 2) e = m_multiEnd;
                 rows.push_back(i);
                 values.push_back(fs::rs(QString("%1,%2").arg(std::max<qint64>(0, std::min(s, e))).arg(std::max(s, e))));
             }
@@ -1302,16 +1365,15 @@ std::span<const PanelKey> AudioBox::keys() { return kAudioKeys; }
 
 void AudioBox::runCommand(const QString &id) {
     const qint64 span = qint64(m_view->width() * m_msPerPx);
+    const auto [from, to] = playRange();
     if (id == "audioCommit" || id == "audioCommitAlt") commitAndNext();
     else if (id == "audioCommitDefault") commitAndNext(true);
     else if (id == "audioPrev") m_karaoke ? stepSyllable(-1) : void(stepLine(-1));
     else if (id == "audioPrevAlt") stepLine(-1);
     else if (id == "audioNext") m_karaoke ? stepSyllable(1) : void(stepLine(1));
     else if (id == "audioNextAlt") stepLine(1);
-    else if (id == "audioPlay" || id == "audioPlayAlt") {
-        if (m_karaoke && size_t(m_activeSyl) < m_syl.size()) play(m_syl[m_activeSyl].start, m_syl[m_activeSyl].end);
-        else playSelection();
-    } else if (id == "audioPlayLine" || id == "audioPlayLineAlt") playSelection();
+    else if (id == "audioPlay" || id == "audioPlayAlt") play(from, to);
+    else if (id == "audioPlayLine" || id == "audioPlayLineAlt") playSelection();
     else if (id == "audioStop") {
         m_tab->video()->pause();
         stop();
@@ -1322,11 +1384,11 @@ void AudioBox::runCommand(const QString &id) {
         if (m_mark >= 0) play(std::max<qint64>(0, m_mark - markPlayMs()), m_mark);
     } else if (id == "audioAfterMark") {
         if (m_mark >= 0) play(m_mark, m_mark + markPlayMs());
-    } else if (id == "audioFirst500") play(m_selStart, std::min(m_selEnd, m_selStart + 500));
-    else if (id == "audioLast500") play(std::max(m_selStart, m_selEnd - 500), m_selEnd);
-    else if (id == "audioBefore500") play(std::max<qint64>(0, m_selStart - 500), m_selStart);
-    else if (id == "audioAfter500") play(m_selEnd, m_selEnd + 500);
-    else if (id == "audioToEnd") play(m_selStart, m_duration);
+    } else if (id == "audioFirst500") play(from, std::min(to, from + 500));
+    else if (id == "audioLast500") play(std::max(from, to - 500), to);
+    else if (id == "audioBefore500") play(std::max<qint64>(0, from - 500), from);
+    else if (id == "audioAfter500") play(to, to + 500);
+    else if (id == "audioToEnd") play(from, m_duration);
     else if (id == "audioLeadIn")
         setSelection(std::max<qint64>(0, m_selStart - QSettings().value("audio/leadIn", 200).toInt()), m_selEnd, false);
     else if (id == "audioLeadOut")
@@ -1336,7 +1398,7 @@ void AudioBox::runCommand(const QString &id) {
                      m_selEnd + QSettings().value("audio/leadOut", 300).toInt(), false);
     else if (id == "audioPlayToggle") {
         if (playing()) stop();
-        else playSelection();
+        else play(from, to);
     } else if (id == "audioCommitNext") commitAndNext(false, true);
     else if (id == "audioCommitStay") {
         commit();

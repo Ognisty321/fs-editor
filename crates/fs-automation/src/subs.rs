@@ -192,6 +192,7 @@ impl FromIterator<Line> for Lines {
 
 // ---- Aegisub extradata ---------------------------------------------------------
 
+/// Aegisub's `inline_string_encode`, of a text.
 fn inline_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -204,7 +205,35 @@ fn inline_encode(s: &str) -> String {
     out
 }
 
-fn uu_decode(s: &str) -> String {
+/// The name of an entry, which has no other form than the text one: a byte that is no part of a
+/// letter is written as its number too.
+fn encode_key(key: &[u8]) -> String {
+    let mut out = String::with_capacity(key.len());
+    for part in key.utf8_chunks() {
+        out.push_str(&inline_encode(part.valid()));
+        for b in part.invalid() {
+            let _ = write!(out, "#{b:02X}");
+        }
+    }
+    out
+}
+
+/// A value with the letter that says how it is written: `e` and the text, or `u` and Aegisub's
+/// UUEncode when that is the shorter (its `WriteExtradata`), or when the value is no text, which
+/// the file could not hold as it is.
+fn encode_value(value: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(value) {
+        let text = inline_encode(text);
+        if 4 * value.len() >= 3 * text.len() {
+            return format!("e{text}");
+        }
+    }
+    let mut out = String::from("u");
+    out.extend(fs_core::attachments::uuencode(value));
+    out
+}
+
+fn uu_decode(s: &str) -> Vec<u8> {
     let b: Vec<u8> = s.bytes().filter(|c| !matches!(c, b'\r' | b'\n')).collect();
     let mut out = Vec::new();
     let mut pos = 0;
@@ -223,11 +252,14 @@ fn uu_decode(s: &str) -> String {
         }
         pos += 4;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
+/// The key and the value of an extradata entry: any bytes, as Lua strings are.
+type KeyValue = (Vec<u8>, Vec<u8>);
+
 /// `(id, (key, value))` of `[Aegisub Extradata]`, in file order.
-fn extradata(doc: &Document) -> Vec<(u32, (String, String))> {
+fn extradata(doc: &Document) -> Vec<(u32, KeyValue)> {
     let mut out = Vec::new();
     for l in doc.raw_section(SectionKind::Extradata).unwrap_or(&[]) {
         let Some((id, key, val)) = data_line(&l.text) else {
@@ -247,8 +279,8 @@ fn extradata(doc: &Document) -> Vec<(u32, (String, String))> {
 /// `AssFile::AddExtradata`: an equal key and value reuses its id).
 #[derive(Default)]
 pub(crate) struct Extra {
-    by_id: HashMap<u32, (String, String)>,
-    ids: HashMap<(String, String), u32>,
+    by_id: HashMap<u32, KeyValue>,
+    ids: HashMap<KeyValue, u32>,
     next: u32,
     /// Ids handed out since the last commit, not in `[Aegisub Extradata]` yet.
     unwritten: Vec<u32>,
@@ -265,7 +297,7 @@ impl Extra {
         x
     }
 
-    fn id(&mut self, key: String, value: String) -> u32 {
+    fn id(&mut self, key: Vec<u8>, value: Vec<u8>) -> u32 {
         let kv = (key, value);
         if let Some(&id) = self.ids.get(&kv) {
             return id;
@@ -483,6 +515,7 @@ impl State {
                     leading: b.leading.clone(),
                     event: ev,
                     orig: None,
+                    format: None,
                     ending: b.ending,
                 }),
                 None => doc.new_entry(ev),
@@ -517,7 +550,7 @@ impl State {
                     .map_or(0, |p| p + 1);
                 let data = unwritten.iter().map(|id| {
                     let (k, v) = &self.extra.by_id[id];
-                    let text = format!("Data: {id},{},e{}", inline_encode(k), inline_encode(v));
+                    let text = format!("Data: {id},{},{}", encode_key(k), encode_value(v));
                     RawLine::new(text, le)
                 });
                 l.splice(at..at, data);
@@ -776,7 +809,7 @@ fn event_table(lua: &Lua, ev: &Event, text: &str, ids: &[u32], x: &Extra) -> mlu
     t.set("text", text)?;
     let extra = lua.create_table()?;
     for (k, v) in ids.iter().filter_map(|i| x.by_id.get(i)) {
-        extra.set(k.as_str(), v.as_str())?;
+        extra.set(lua.create_string(k)?, lua.create_string(v)?)?;
     }
     t.set("extra", extra)?;
     t.set("raw", event_raw(ev, text, ids))?;
@@ -808,6 +841,26 @@ fn line_table(lua: &Lua, st: &State, l: &Line) -> mlua::Result<Table> {
             }
         },
     }
+}
+
+/// What the size of `text` in the style of the table depends on: the fields
+/// [`extents`](crate::extents) uses, as bytes. None when one is missing or of another type.
+pub(crate) fn extents_key(t: &Table, text: &str) -> Option<Vec<u8>> {
+    let mut key = Vec::with_capacity(96 + text.len());
+    for f in ["fontsize", "scale_x", "scale_y", "spacing", "encoding"] {
+        key.extend(t.get::<Option<f64>>(f).ok()??.to_bits().to_ne_bytes());
+    }
+    for f in ["bold", "italic", "underline", "strikeout"] {
+        let Ok(Value::Boolean(on)) = t.get(f) else {
+            return None;
+        };
+        key.push(on.into());
+    }
+    let font = t.get::<Option<mlua::LuaString>>("fontname").ok()??;
+    key.extend(&*font.as_bytes());
+    key.push(0);
+    key.extend(text.as_bytes());
+    Some(key)
 }
 
 /// Lua table → style (the `class` was already checked). `base` supplies
@@ -882,14 +935,15 @@ fn table_event(t: &Table, base: Option<&Event>, x: &mut ExtraId) -> Res<LuaEvent
                 let (k, v) = pair.map_err(|e| e.to_string())?;
                 let Value::String(k) = k else { continue };
                 let v = match v {
-                    Value::String(s) => s.to_string_lossy(),
+                    Value::String(s) => s.as_bytes().to_vec(),
                     // read again as a string: Lua's own number formatting
                     Value::Integer(_) | Value::Number(_) => (xt.get::<mlua::LuaString>(k.clone()))
                         .map_err(|e| e.to_string())?
-                        .to_string_lossy(),
-                    _ => "<not a string>".into(),
+                        .as_bytes()
+                        .to_vec(),
+                    _ => b"<not a string>".to_vec(),
                 };
-                ids.push(x(k.to_string_lossy(), v));
+                ids.push(x(k.as_bytes().to_vec(), v));
             }
             ids.sort_unstable();
             ids.dedup();
@@ -903,7 +957,7 @@ fn table_event(t: &Table, base: Option<&Event>, x: &mut ExtraId) -> Res<LuaEvent
 }
 
 /// Gives the id of an extradata key and value ([`Extra::id`]).
-type ExtraId<'a> = dyn FnMut(String, String) -> u32 + 'a;
+type ExtraId<'a> = dyn FnMut(Vec<u8>, Vec<u8>) -> u32 + 'a;
 
 /// Convert a Lua value to a line; `base` is the line it replaces (if any). Reading the fields
 /// runs the table's metamethods, which may use the subtitles object themselves: never call this
@@ -1000,7 +1054,12 @@ fn karaoke(e: &Event) -> Vec<KSyl> {
                             cur.text.push('}');
                             in_tag = false;
                         }
-                        let tag = if t.name == "K" { "kf" } else { t.name.as_str() };
+                        // Aegisub knows no other: `\kt50` is a `\k` of "t50", so of no length
+                        let (tag, cs) = match t.name.as_str() {
+                            "K" => ("kf", t.arg_f64(0)),
+                            "k" | "kf" | "ko" => (t.name.as_str(), t.arg_f64(0)),
+                            _ => ("k", None),
+                        };
                         if cur.duration > 0 || !cur.stripped.is_empty() {
                             let start = cur.start + cur.duration;
                             syls.push(std::mem::replace(
@@ -1017,7 +1076,7 @@ fn karaoke(e: &Event) -> Vec<KSyl> {
                             cur.start += cur.duration;
                         }
                         cur.tag = format!("\\{tag}");
-                        cur.duration = t.arg_f64(0).unwrap_or(0.0).trunc() as i64 * 10;
+                        cur.duration = cs.unwrap_or(0.0).trunc() as i64 * 10;
                     } else {
                         if !in_tag {
                             cur.text.push('{');
@@ -1115,7 +1174,7 @@ impl Handle {
     }
 
     /// The ids of the extradata a converted line names, each looked up under a lock of its own.
-    fn extra_id(&self) -> impl FnMut(String, String) -> u32 + '_ {
+    fn extra_id(&self) -> impl FnMut(Vec<u8>, Vec<u8>) -> u32 + '_ {
         |key, value| {
             let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
             g.as_mut().map_or(0, |st| st.extra.id(key, value))
@@ -1409,7 +1468,29 @@ mod tests {
         assert_eq!(parse_color("junk"), Color::default());
         assert!(hidden_info("Video File") && hidden_info("Automation Settings x"));
         assert!(!hidden_info("video file") && !hidden_info("Title"));
-        assert_eq!(inline_decode(&inline_encode("a,b:c|#\n")), "a,b:c|#\n");
+        assert_eq!(inline_decode(&inline_encode("a,b:c|#\n")), b"a,b:c|#\n");
+    }
+
+    #[test]
+    fn extradata_values_keep_their_bytes() {
+        assert_eq!(encode_value("ż, xyz".as_bytes()), "eż#2C xyz");
+        // more than a third of it numbers: UUEncode is shorter
+        assert_eq!(encode_value(b"#,:|"), "u)SQ[@!");
+        assert_eq!(encode_value(b""), "e");
+        assert_eq!(encode_key(b"k,\xFF"), "k#2C#FF");
+        for value in [
+            &b"\xFF\xFEz"[..],
+            b"\0\x01\x02\x03",
+            b"plain",
+            "ąść".as_bytes(),
+        ] {
+            let line = encode_value(value);
+            let back = match line.split_at(1) {
+                ("u", v) => uu_decode(v),
+                (_, v) => inline_decode(v),
+            };
+            assert_eq!(back, value, "{line}");
+        }
     }
 
     #[test]
@@ -1429,6 +1510,21 @@ mod tests {
                 ("\\k", 0, 100, "ka"),
                 ("\\kf", 100, 200, "{\\b1}ra"),
                 ("\\k", 300, 300, "oke"),
+            ]
+        );
+        let e = Event {
+            text: r"{\k(20)}a{\kt50}b{\ko10}c".into(),
+            ..Default::default()
+        };
+        let read: Vec<_> = (karaoke(&e).into_iter())
+            .map(|s| (s.tag, s.start, s.duration))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("\\k".into(), 0, 200),
+                ("\\k".into(), 200, 0),
+                ("\\ko".into(), 200, 100)
             ]
         );
     }

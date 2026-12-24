@@ -60,6 +60,12 @@ QComboBox *whichLines(QGroupBox *g, QLineEdit *&styles, TabPanel *tab) {
     grid(g)->addWidget(c, 0, 0, 1, 2);
     grid(g)->addWidget(pick, 1, 0);
     grid(g)->addWidget(styles, 1, 1);
+    // the row is there only for the choice that reads it
+    const auto showStyles = [pick, styles](int choice) {
+        for (QWidget *w : {static_cast<QWidget *>(pick), static_cast<QWidget *>(styles)}) w->setVisible(choice == 5);
+    };
+    showStyles(0);
+    QObject::connect(c, &QComboBox::currentIndexChanged, g, showStyles);
     QObject::connect(pick, &QToolButton::clicked, g, [g, styles, tab] {
         QStringList names;
         for (const auto &st : tab->s().styles()) names << fs::q(st.name);
@@ -135,8 +141,8 @@ ShiftPanel::ShiftPanel(TabPanel *tab) : QScrollArea(tab), m_tab(tab) {
     m_byStart = new QRadioButton(tr("Beginning"), vb);
     m_byEnd = new QRadioButton(tr("End"), vb);
     m_byStart->setChecked(true);
-    m_markerToVideo = new QCheckBox(tr("Move the marker\nto video time"), vb);
-    m_markerToAudio = new QCheckBox(tr("Move the marker\nto audio time"), vb);
+    m_markerToVideo = new QCheckBox(tr("Shift the marked line\nto the video time"), vb);
+    m_markerToAudio = new QCheckBox(tr("Shift the marked line\nto the audio time"), vb);
     // either one turns "Shift" into: move the marked line (right-click its number) onto the video time / audio marker
     m_markerToVideo->setToolTip(tr("Shift so the marked line lands on the video time"));
     m_markerToAudio->setToolTip(tr("Shift so the marked line lands on the audio marker"));
@@ -278,12 +284,12 @@ void ShiftPanel::enterEvent(QEnterEvent *e) {
 
 void ShiftPanel::updateEnabled() {
     const bool video = m_tab->video()->hasVideo();
-    m_frames->setEnabled(video);
+    m_frames->setEnabled(m_tab->video()->hasTimes());
     updateTimeField();
     m_markerToVideo->setEnabled(video);
     m_markerToAudio->setEnabled(m_tab->audio()->hasAudio());
-    // keyframes snap through the video's frame times
-    m_kfOn->setEnabled(!m_tab->keyframes().empty() && !m_tab->video()->timecodes().empty());
+    // keyframes snap through the frame times
+    m_kfOn->setEnabled(!m_tab->keyframes().empty() && m_tab->video()->hasTimes());
 }
 
 void ShiftPanel::updateTimeField() {
@@ -291,8 +297,8 @@ void ShiftPanel::updateTimeField() {
     if (on == m_time->frames()) return;
     // the same span in the other unit, where the video can tell
     const VideoBox *v = m_tab->video();
-    const qint64 frame = on && v->hasVideo() ? v->frameAtStart(std::max<qint64>(0, m_time->ms())) : 0;
-    const qint64 ms = !on && v->hasVideo() ? v->timeAt(std::max<qint64>(0, m_time->frame())) : 0;
+    const qint64 frame = on && v->hasTimes() ? v->frameAtStart(std::max<qint64>(0, m_time->ms())) : 0;
+    const qint64 ms = !on && v->hasTimes() ? v->timeAt(std::max<qint64>(0, m_time->frame())) : 0;
     m_time->setFrames(on);
     m_time->setMs(ms, frame);
 }

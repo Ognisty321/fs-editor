@@ -75,7 +75,7 @@ void MainWindow::buildAudioMenu(Menus &menus) {
     auto tab = [this] { return current(); };
 
     auto *audio = menus.audio = barMenu(tr("&Audio"));
-    add("openAudio", tr("Open audio"), {}, audio, [=, this] {
+    add("openAudio", tr("Open audio..."), {}, audio, [=, this] {
         const QString f = QFileDialog::getOpenFileName(
             this, tr("Open audio"), QFileInfo(tab()->path()).absolutePath(),
             tr("Audio and video (%1);;All files (*)").arg("*." + (kAudioExt + kVideoExt).join(" *.")));
@@ -93,8 +93,15 @@ void MainWindow::buildAudioMenu(Menus &menus) {
         updateActions();
     });
     // Aegisub's audio/view/spectrum|waveform
-    add("audioSpectrum", tr("Spectrum display"), {}, audio, [=] { tab()->audio()->setSpectrum(true); });
-    add("audioWaveform", tr("Waveform display"), {}, audio, [=] { tab()->audio()->setSpectrum(false); });
+    auto *display = new QActionGroup(this);
+    display->addAction(add("audioSpectrum", tr("Spectrum display"), {}, audio, [=] { tab()->audio()->setSpectrum(true); }));
+    display->addAction(add("audioWaveform", tr("Waveform display"), {}, audio, [=] { tab()->audio()->setSpectrum(false); }));
+    for (auto *a : display->actions()) a->setCheckable(true);
+    const auto markDisplay = [=, this] { // the panel's button changes it too
+        display->actions()[(tab() ? tab()->audio()->spectrum() : QSettings().value("audio/spectrum").toBool()) ? 0 : 1]->setChecked(true);
+    };
+    markDisplay();
+    connect(audio, &QMenu::aboutToShow, this, markDisplay);
     addPanelKeys(subMenu(audio, tr("Timing keys")), AudioBox::keys(), "AudioBox",
               [=](const char *id) { tab()->audio()->runCommand(id); });
     // Aegisub's app/toggle/global_hotkeys
@@ -226,13 +233,14 @@ void MainWindow::buildViewMenu(Menus &menus) {
     gridToggle("filterIgnoreInActions", tr("Ignore filtering in some actions"), view,
                [=] { return tab()->grid()->ignoreFilterInActions; },
                [=](bool v) { tab()->grid()->ignoreFilterInActions = v; });
+    action("filterIgnoreInActions")->setChecked(QSettings().value("grid/ignoreFiltering").toBool());
     for (auto *m : {view, cols, flt})
         connect(m, &QMenu::aboutToShow, this, [toggles] {
             for (const auto &[a, get] : *toggles) a->setChecked(get());
         });
     // the grid's context menu only, as Kainote
     add("makeTree", tr("Make tree"), {}, nullptr, [=] { tab()->grid()->makeTree(); });
-    add("pasteTranslation", tr("Paste translation text"), {}, nullptr, [this] { pasteTranslation(); });
+    add("pasteTranslation", tr("Paste translation text..."), {}, nullptr, [this] { pasteTranslation(); });
 }
 
 void MainWindow::buildHelpMenu() {
@@ -241,7 +249,7 @@ void MainWindow::buildHelpMenu() {
         QDesktopServices::openUrl(QUrl::fromLocalFile(QCoreApplication::applicationDirPath() + "/README.md"));
     });
     // Aegisub's and Kainote's check for a newer version, here against the project's releases
-    add("checkUpdates", tr("Check for updates..."), {}, help, [this] { updates::check(this, true); });
+    add("checkUpdates", tr("Check for updates"), {}, help, [this] { updates::check(this, true); });
     add("about", tr("About"), {}, help, [this] {
         QMessageBox::about(this, tr("About FS Editor"),
                            tr("<b>FS Editor %1</b><br>ASS/SSA subtitle editor.<br>Licensed under BSD-3-Clause.<br>"
@@ -252,10 +260,11 @@ void MainWindow::buildHelpMenu() {
 }
 
 void MainWindow::layOutMenus(const Menus &menus) {
-    // The menus as Kainote lays them out: its entries first and in its order, and what Aegisub and
-    // this editor add to them after, under a few names instead of in one list of fifty. An entry is
-    // a command's id, "-" a separator, ">" with a title opens a submenu of the entries up to "<",
-    // "@" with its title is a submenu the menu had, and "!" one that stays off the bar: a panel's
+    // The menus as Kainote lays them out: its entries in its order inside each group of related
+    // ones, and what Aegisub and this editor add to them after, under a few names instead of in one
+    // list of fifty. An entry is a command's id, "-" a separator, ">" with a title opens a submenu
+    // of the entries up to "<", "@" with its title is a submenu the menu had, "+" one that the
+    // entries up to "<" are added to, and "!" one that stays off the bar: a panel's
     // keys are commands of the hotkey window, which lists them under that menu's name. What a
     // layout does not name is kept at the menu's end, so a command added later is not lost.
     const auto lay = [this](QMenu *m, std::initializer_list<const char *> entries) {
@@ -278,6 +287,13 @@ void MainWindow::layOutMenus(const Menus &menus) {
                 auto *sub = open.last()->addMenu(tr(*++e));
                 sub->installEventFilter(this);
                 open << sub;
+            } else if (s == "+" && e + 1 != entries.end()) {
+                QAction *a = had.value(tr(*++e));
+                if (a) {
+                    open.last()->addAction(a);
+                    placed << a;
+                }
+                open << (a ? a->menu() : open.last());
             } else if ((s == "@" || s == "!") && e + 1 != entries.end()) {
                 if (QAction *a = had.value(tr(*++e))) {
                     if (s == "@") open.last()->addAction(a);
@@ -303,15 +319,15 @@ void MainWindow::layOutMenus(const Menus &menus) {
                       "swapLines", "moveLinesUp", "moveLinesDown", "-",
                       ">", QT_TR_NOOP("Join"), "joinLines", "joinKeepFirst", "joinKeepLast", "joinKaraoke", "-", "joinPrev", "joinNext",
                       "-", "recombine", "<",
-                      "@", "Split lines", "splitKaraoke", "-", "continuousPrev", "continuousNext", "-",
+                      "+", "Split lines", "splitKaraoke", "<", "-", "continuousPrev", "continuousNext", "-",
                       "deleteText", "deleteTextKeepTags", "deleteLines", "-",
                       "prevLine", "nextLine", "selectFromVideo", "selectOnVideo"});
     lay(menus.filter, {"filterInvert", "@", "Hide lines with styles", "filterComments", "filterDoubtful", "filterUntranslated", "-",
                        "filterAfterLoad", "filterKeep", "filterIgnoreInActions", "-", "filter", "filterOff", "hideSelected"});
-    lay(menus.file, {"openSubs", "save", "saveAll", "saveAs", "saveTranslation", "@", "Recently opened subtitles", "removeSubs",
-                     "saveWithVideoName", "openAutosave", "removeTemp", "showLog", "@", "Last session", "-",
+    lay(menus.file, {"openSubs", "@", "Recently opened subtitles", "openAutosave", "@", "Last session", "-",
+                     "save", "saveAll", "saveAs", "saveTranslation", "saveWithVideoName", "-",
                      ">", QT_TR_NOOP("Import and export"), "openSubsCharset", "subsFromVideo", "exportAs", "<", "-",
-                     "settings", "hotkeys", "exit"});
+                     "removeSubs", "removeTemp", "showLog", "-", "settings", "hotkeys", "-", "exit"});
     lay(menus.edit, {"undo", "undoToSave", "redo", "history", "-", "findReplace", "find", "findNext", "-",
                      "@", "Sort all lines", "@", "Sort selected lines", "correctErrors", "selectLines", "-",
                      "@", "Lines", "!", "Edit box keys"});
@@ -334,10 +350,11 @@ void MainWindow::layOutMenus(const Menus &menus) {
                       "audioSpectrum", "audioWaveform", "-", "saveAudioClip", "medusaMode", "!", "Timing keys"});
     lay(menus.view, {"viewAll", "viewVideoSubs", "viewAudioSubs", "viewOnlyVideo", "viewOnlySubs", "-",
                      "toggleToolbar", "splitView", "compareTabs", "-", "@", "Hide columns", "@", "Filtering"});
-    lay(menus.subs, {"editor", "properties", "styleManager", "@", "Conversion", "shiftTimes", "fontCollector", "resample",
-                     "spellChecker", ">", QT_TR_NOOP("Tags"), "tagsShow", "tagsSimplify", "tagsHide", "-", "hideTags", "<", "-",
-                     ">", QT_TR_NOOP("Timing"), "runShift", "fpsFromVideo", "changeFps", "-", "snapScene", "shiftToFrame", "kanjiTimer",
-                     "<",
-                     ">", QT_TR_NOOP("Assistants"), "stylingAssistant", "translationAssistant", "translationMatching", "<",
-                     "attachments", "cleanStyles", "spellCheck", "!", "Styling assistant keys", "!", "Translation assistant keys"});
+    lay(menus.subs, {"editor", "-", "styleManager", "cleanStyles", "-",
+                     "properties", "fontCollector", "resample", "attachments", "-", "spellChecker", "spellCheck", "-",
+                     "shiftTimes", ">", QT_TR_NOOP("Timing"), "runShift", "fpsFromVideo", "changeFps", "-", "snapScene", "shiftToFrame", "kanjiTimer",
+                     "<", "-",
+                     "@", "Conversion", ">", QT_TR_NOOP("Tags"), "tagsShow", "tagsSimplify", "tagsHide", "-", "hideTags", "<",
+                     ">", QT_TR_NOOP("Assistants"), "stylingAssistant", "translationAssistant", "-", "pasteTranslationFile",
+                     "translationMatching", "<", "!", "Styling assistant keys", "!", "Translation assistant keys"});
 }

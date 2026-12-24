@@ -169,8 +169,8 @@ void StyleEditor::manageFontCatalogs(QWidget *parent, const QString &font) {
         }
     });
     connect(remove, &QPushButton::clicked, &d, [=, &d] {
-        if (QMessageBox::question(&d, tr("Font catalogs"), tr("Remove the catalog \"%1\"?").arg(current())) !=
-            QMessageBox::Yes)
+        if (QMessageBox::question(&d, tr("Font catalogs"), tr("Remove the catalog \"%1\"?").arg(current()),
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
         QSettings().remove("fontCatalogs/" + current());
         fillCats({});
@@ -201,10 +201,10 @@ StyleEditor::StyleEditor(const fsb::StyleData &style, QWidget *parent) : QDialog
         g->setLayout(content);
         col->addWidget(g);
     };
-    auto dspin = [this](double v, double lo, double hi) {
+    auto dspin = [this](double v, double lo, double hi, int decimals = 2) {
         auto *s = new QDoubleSpinBox(this);
+        s->setDecimals(decimals);
         s->setRange(lo, hi);
-        s->setDecimals(2);
         s->setValue(v);
         return s;
     };
@@ -409,14 +409,17 @@ StyleEditor::StyleEditor(const fsb::StyleData &style, QWidget *parent) : QDialog
     m_border->setCurrentIndex(style.border_style == 3 ? 1 : style.border_style == 4 ? 2 : 0);
     labelled(borderL, 0, 0, tr("Outline:"), m_outline);
     labelled(borderL, 0, 1, tr("Shadow:"), m_shadow);
-    borderL->addWidget(m_border, 2, 0, 1, 2);
-    group(right, tr("Outline"), borderL);
+    auto *borderRow = new QHBoxLayout;
+    borderRow->addWidget(new QLabel(tr("Type:"), this));
+    borderRow->addWidget(m_border, 1);
+    borderL->addLayout(borderRow, 2, 0, 1, 2);
+    group(right, tr("Outline and shadow"), borderL);
 
     auto *geoL = new QGridLayout;
     m_scaleX = dspin(style.scale_x, 0, 10000);
     m_scaleY = dspin(style.scale_y, 0, 10000);
     m_angle = dspin(style.angle, -360, 360);
-    m_spacing = dspin(style.spacing, -1000, 1000);
+    m_spacing = dspin(style.spacing, -1000, 1000, 3);
     labelled(geoL, 0, 0, tr("Scale X:"), m_scaleX);
     labelled(geoL, 0, 1, tr("Scale Y:"), m_scaleY);
     labelled(geoL, 1, 0, tr("Angle:"), m_angle);

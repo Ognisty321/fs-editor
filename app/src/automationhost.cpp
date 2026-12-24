@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <climits>
+#include <cmath>
 
 // Aegisub's DialogProgress: the task, a bar, what the script writes (aegisub.debug.out, its errors)
 // as it writes it, and Cancel. Cancel only asks the script to stop, so the window stays until it
@@ -192,7 +193,10 @@ std::vector<QWidget *> scriptControls(const rust::Vec<fsb::DialogControlData> &c
             w = e;
         } else if (cls == "floatedit") {
             auto *s = new QDoubleSpinBox(parent);
-            s->setDecimals(4);
+            // the box rounds its value to its decimals: as many as the step has, 4 at least
+            int decimals = 4;
+            for (double u = c.step * 1e4; decimals < 15 && std::abs(u - std::round(u)) > u * 1e-3; u *= 10) ++decimals;
+            s->setDecimals(decimals);
             const bool limits = limited(c);
             s->setRange(limits && c.has_min ? c.min : -1e9, limits && c.has_max ? c.max : 1e9);
             s->setSingleStep(c.step);

@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use fs_automation::{Context, Env, Paths, RunError, Script, StderrHost};
+use fs_automation::{Context, Env, Paths, ReadOnly, RunError, Script, StderrHost};
 
-use crate::{OutArgs, TimingArgs};
+use crate::{EditArgs, TimingArgs};
 
 #[derive(Args)]
 pub struct LuaArgs {
@@ -40,7 +40,7 @@ pub struct LuaArgs {
     #[command(flatten)]
     timing: TimingArgs,
     #[command(flatten)]
-    out: OutArgs,
+    edit: EditArgs,
 }
 
 fn data_dir() -> PathBuf {
@@ -135,10 +135,11 @@ pub fn run(a: LuaArgs) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     };
 
-    let loaded = crate::load_default(&file)?;
+    let loaded = crate::load(&file, &a.edit.load)?;
     let doc = &loaded.doc;
     let ctx = Context {
-        subtitle_file: Some(file.clone()),
+        // whole, or `?script` is empty or follows the script's lfs.chdir
+        subtitle_file: Some(std::path::absolute(&file)?),
         framerate: a.timing.framerate()?,
         ..Default::default()
     };
@@ -167,7 +168,7 @@ pub fn run(a: LuaArgs) -> Result<ExitCode> {
             Some(r) => bail!("active row {r} is outside 1..={n}"),
             None => rows.first().copied(),
         };
-        let (ok, _) = script.validate_macro(i, doc, &rows, active, &ctx);
+        let (ok, _) = script.validate_macro(i, &mut ReadOnly::of(doc), &rows, active, &ctx);
         if !ok {
             bail!("macro '{}' is not available for this selection", names[i]);
         }
@@ -177,7 +178,7 @@ pub fn run(a: LuaArgs) -> Result<ExitCode> {
     };
     match result {
         Ok(new) => {
-            crate::write_out(&file, &loaded, new.as_ref().unwrap_or(doc), &a.out)?;
+            crate::write_edited(&file, &loaded, new.as_ref().unwrap_or(doc), &a.edit)?;
             Ok(ExitCode::SUCCESS)
         }
         Err(RunError::Cancelled) => {
@@ -195,5 +196,43 @@ mod tests {
         assert_eq!(super::parse_rows("3, 1-2,2", 5).unwrap(), vec![0, 1, 2]);
         assert!(super::parse_rows("4-6", 5).is_err());
         assert!(super::parse_rows("0", 5).is_err());
+    }
+
+    /// A file named by a relative path has its whole directory as `?script`.
+    #[test]
+    fn script_directory_is_absolute() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: super::LuaArgs,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (script, out) = (dir.path().join("where.lua"), dir.path().join("out.ass"));
+        let source = "aegisub.register_macro('W', '', function(subs)
+              local l = subs[#subs]
+              l.text = aegisub.decode_path('?script')
+              subs[#subs] = l
+            end)";
+        std::fs::write(&script, source).unwrap();
+        // from the crate's directory, where its tests run
+        let file = "../fs-automation/tests/aegisub/automation/kara-templater-retime.ass";
+        let args = [
+            "lua".as_ref(),
+            script.as_os_str(),
+            file.as_ref(),
+            "--macro".as_ref(),
+            "W".as_ref(),
+            "--user".as_ref(),
+            dir.path().as_os_str(),
+            "-o".as_ref(),
+            out.as_os_str(),
+        ];
+        let code = super::run(Cli::parse_from(args).args).unwrap();
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let text = std::fs::read_to_string(&out).unwrap();
+        let said = text.trim_end().rsplit(",,").next().unwrap();
+        assert!(std::path::Path::new(said).is_absolute(), "{said}");
+        assert!(said.ends_with("automation"), "{said}");
     }
 }

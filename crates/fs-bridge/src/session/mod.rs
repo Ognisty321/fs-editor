@@ -41,6 +41,9 @@ pub use render::RenderSubs;
 pub(crate) use render::render_script;
 pub use styles::{parse_style_lines, style_lines, style_with_changes};
 
+/// Rows and the texts they had before an edit still going on.
+type LinesBefore = Arc<Vec<(usize, String)>>;
+
 pub struct Session {
     pub(crate) ed: Editor,
     pub(crate) path: Option<PathBuf>,
@@ -81,7 +84,10 @@ pub struct Session {
     convert_redo: Vec<(Format, Option<PathBuf>)>,
     /// The amend key of a position shift being dragged, and the text of each event it moves
     /// as its first edit found it (`shift_positions`).
-    shift_from: Option<(String, Vec<(usize, String)>)>,
+    shift_from: Option<(String, LinesBefore)>,
+    /// The last format check, for the lines and the format it was made for: with the text it
+    /// wrote when the format holds them all, which is what the save after it writes.
+    checked: RefCell<Option<(u64, Format, Option<String>)>>,
 }
 
 /// What the lookups by time and the folding of trees read of a row's line, side by side for
@@ -135,6 +141,7 @@ impl Default for Session {
             convert_undo: Vec::new(),
             convert_redo: Vec::new(),
             shift_from: None,
+            checked: RefCell::default(),
         };
         // Document::new already holds the one empty line a new tab starts with
         s.ed.mark_saved();
@@ -465,9 +472,14 @@ impl Session {
         // to any more goes. Like there it is no step of its own: undoing what took a line's
         // data away brings back the script that had both.
         fs_core::extradata::clean(&mut self.ed.doc);
-        (self.encoding, self.bom) =
-            fs_formats::save_file(&self.ed.doc, &p, format, &self.save_options())
-                .map_err(|e| format!("{path}: {e}"))?;
+        let opts = self.save_options();
+        let written = match self.checked.take() {
+            Some((lines, of, Some(text))) if (lines, of) == (self.generation, format) => {
+                fs_formats::save_text_file(&text, &p, &opts)
+            }
+            _ => fs_formats::save_file(&self.ed.doc, &p, format, &opts),
+        };
+        (self.encoding, self.bom) = written.map_err(|e| format!("{path}: {e}"))?;
         self.path = Some(p);
         self.format = format;
         self.disk_format = format;
@@ -493,7 +505,21 @@ impl Session {
     /// Whether the format a save to `path` writes holds all of the subtitles (Aegisub's CanSave).
     pub fn lossless(&self, path: &str) -> bool {
         let format = self.format_for(Path::new(path));
-        fs_formats::lossless(&self.ed.doc, format, &self.save_options())
+        if format.is_ass() {
+            return true;
+        }
+        // (MicroDVD's frames follow the video's rate, which is no change of the lines)
+        let mut checked = self.checked.borrow_mut();
+        if let Some((lines, of, text)) = &*checked
+            && (*lines, *of) == (self.generation, format)
+            && format != Format::MicroDvd
+        {
+            return text.is_some();
+        }
+        let text = fs_formats::lossless_text(&self.ed.doc, format, &self.save_options());
+        let holds = text.is_some();
+        *checked = Some((self.generation, format, text));
+        holds
     }
 
     /// Write a backup copy as ASS (Aegisub's `.AUTOSAVE.ass`); path, format

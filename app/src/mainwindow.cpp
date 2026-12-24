@@ -222,19 +222,7 @@ MainWindow::MainWindow() {
     buildMenus();
     buildToolbar();
 
-    // Autosave (Aegisub): modified tabs are copied to autosaveDir() every N seconds; at startup the
-    // newest copies within 100 MB stay (Aegisub's CleanCache; their number is Kainote's max autosave
-    // files, 1000 as in Aegisub), and so do those of the files as opened.
-    const qsizetype keep = std::max(2, QSettings().value("main/autosaveMax", 1000).toInt());
-    for (const char *kind : {"*.AUTOSAVE.ass", "*.ORIGINAL.*"}) {
-        qint64 bytes = 0;
-        const auto old = QDir(autosaveDir()).entryInfoList({kind}, QDir::Files, QDir::Time);
-        for (qsizetype i = 0; i < old.size(); ++i)
-            if ((bytes += old[i].size()) > (100 << 20) || i >= keep) QFile::remove(old[i].absoluteFilePath());
-    }
-    // an autosave's record of its file goes with it
-    for (const QFileInfo &f : QDir(autosaveDir()).entryInfoList({"*.AUTOSAVE.ass.from"}, QDir::Files))
-        if (!QFileInfo::exists(f.absoluteFilePath().chopped(5))) QFile::remove(f.absoluteFilePath());
+    cleanAutosaves();
     // a Windows logoff or shutdown may end the app without closeEvent: the work goes to autosaves
     connect(qApp, &QGuiApplication::commitDataRequest, this, [this] { autosaveTabs(); });
     // Kainote's: a file another program changed is offered again when the app or its tab comes back
@@ -278,6 +266,39 @@ MainWindow::MainWindow() {
     watchScripts();
     restoreGeometry(QSettings().value("main/geometry").toByteArray());
     if (!QSettings().contains("main/geometry")) resize(1280, 860);
+}
+
+// Autosave (Aegisub): modified tabs are copied to autosaveDir() every N seconds; at startup the
+// newest copies within 100 MB stay (Aegisub's CleanCache; their number is Kainote's max autosave
+// files, 1000 as in Aegisub), and so do those of the files as opened.
+void MainWindow::cleanAutosaves() {
+    const QDir dir(autosaveDir());
+    // main()'s lock is there already: another instance is writing here, or the last run crashed and
+    // its autosaves are about to be offered
+    if (dir.exists("running.lock")) return;
+    const qsizetype keep = std::max(2, QSettings().value("main/autosaveMax", 1000).toInt());
+    const QString autosave = ".AUTOSAVE.ass";
+    for (const QString &kind : {"*" + autosave, QString("*.ORIGINAL.*")}) {
+        qint64 bytes = 0;
+        QSet<QString> names;
+        const auto old = dir.entryInfoList({kind}, QDir::Files, QDir::Time);
+        for (qsizetype i = 0; i < old.size(); ++i) {
+            const QString path = old[i].absoluteFilePath();
+            bool newest = i == 0;
+            if (path.endsWith(autosave)) {
+                // the last copy of each file stays whatever its size: scripts of one name in
+                // different folders are told apart by the record of where they were
+                QString name = old[i].fileName().chopped(autosave.size()).section('.', 0, -2);
+                if (QFile from(path + ".from"); from.open(QIODevice::ReadOnly)) name += '\n' + QString::fromUtf8(from.readAll());
+                newest = !names.contains(name);
+                names.insert(name);
+            }
+            if (((bytes += old[i].size()) > (100 << 20) && !newest) || i >= keep) QFile::remove(path);
+        }
+    }
+    // an autosave's record of its file goes with it
+    for (const QFileInfo &f : dir.entryInfoList({"*" + autosave + ".from"}, QDir::Files))
+        if (!QFileInfo::exists(f.absoluteFilePath().chopped(5))) QFile::remove(f.absoluteFilePath());
 }
 
 MainWindow::~MainWindow() {
@@ -403,12 +424,15 @@ void MainWindow::compareTabs(bool on) {
     for (auto *t : tabs()) t->grid()->setCompare({});
     if (!m_compareOn) return;
     // 16: only the lines of the styles chosen (Kainote's Compare by selected styles), matched by style
-    const QStringList styles = by & 16 ? QSettings().value("compare/styles").toStringList() : QStringList();
+    const auto styles = fs::rvec(by & 16 ? QSettings().value("compare/styles").toStringList() : QStringList());
     auto rows = [by, &styles](TabPanel *t) {
         std::vector<size_t> r = by & 2 ? t->grid()->visibleRows() : std::vector<size_t>(t->s().row_count());
         if (!(by & 2)) std::iota(r.begin(), r.end(), size_t(0));
         if (by & 4) std::erase_if(r, [t](size_t i) { return !t->isSelected(i); });
-        if (by & 16) std::erase_if(r, [t, &styles](size_t i) { return !styles.contains(fs::q(t->s().row(i).style)); });
+        if (by & 16) {
+            const auto of = t->s().rows_with_styles({styles.data(), styles.size()}); // in the order of the rows
+            std::erase_if(r, [&of](size_t i) { return !std::ranges::binary_search(of, i); });
+        }
         return r;
     };
     const auto a = rows(current()), b = rows(m_second);
@@ -519,8 +543,9 @@ void MainWindow::log(const QString &text) {
     edit->parentWidget()->show();
 }
 
-bool MainWindow::confirm(const QString &msg) {
-    return QMessageBox::question(this, tr("Confirm"), msg) == QMessageBox::Yes;
+bool MainWindow::confirm(const QString &msg, bool enterIsYes) {
+    return QMessageBox::question(this, tr("Confirm"), msg, QMessageBox::Yes | QMessageBox::No,
+                                 enterIsYes ? QMessageBox::Yes : QMessageBox::No) == QMessageBox::Yes;
 }
 
 void MainWindow::editStyle(const QString &name) {
@@ -530,7 +555,8 @@ void MainWindow::editStyle(const QString &name) {
 
 void MainWindow::pasteTranslation() {
     auto *tab = current();
-    if (!tab->s().file_info().tl_mode) return status(tr("Translation mode is off"));
+    if (const QString f = fs::q(tab->s().file_info().format).toUpper(); f != "ASS" && f != "SSA")
+        return status(tr("Only ASS subtitles can hold a translation"));
     bool ok;
     const QString text = QInputDialog::getMultiLineText(this, tr("Paste translation"),
                                                         tr("Text pasted line by line from the active line:"),
@@ -538,6 +564,7 @@ void MainWindow::pasteTranslation() {
     if (!ok || text.isEmpty()) return;
     const size_t n = tab->s().paste_translation(size_t(std::max(0, tab->active())), fs::Utf8(text));
     tab->changed();
+    updateActions(); // it turns translator mode on
     status(tr("Pasted %1 lines").arg(n));
 }
 
@@ -571,7 +598,8 @@ void MainWindow::updateActions() {
         {"toASS", "ASS"}, {"toSRT", "SRT"}, {"toMDVD", "MICRODVD"}, {"toMPL2", "MPL2"}, {"toTMP", "TMP"}};
     for (auto [id, f] : conv) action(id)->setEnabled(fmt != f && !fi.tl_mode);
     action("saveTranslation")->setEnabled(fi.tl_mode);
-    for (const char *id : {"translationMatching", "pasteTranslation", "filterDoubtful", "filterUntranslated"})
+    for (const char *id : {"pasteTranslation", "pasteTranslationFile"}) action(id)->setEnabled(fmt == "ASS" || fmt == "SSA");
+    for (const char *id : {"translationMatching", "filterDoubtful", "filterUntranslated"})
         action(id)->setEnabled(fi.tl_mode);
     for (const char *id : {"recombine", "splitKaraoke"}) action(id)->setEnabled(!fi.tl_mode);
     action("subsFromVideo")->setEnabled(!tab->video()->path().isEmpty());

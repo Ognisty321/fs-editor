@@ -30,24 +30,27 @@
 #include <QStandardPaths>
 #include <QStyle>
 #include <QStyledItemDelegate>
-#include <QTabWidget>
+#include <QTabBar>
 #include <QtConcurrentRun>
-#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
     setWindowTitle(tr("Find and replace"));
     auto *v = new QVBoxLayout(this);
-    m_tabs = new QTabWidget(this);
-    m_tabs->addTab(new QWidget, tr("Find"));
-    m_tabs->addTab(new QWidget, tr("Find and replace"));
-    m_tabs->addTab(new QWidget, tr("Find in files"));
+    m_tabs = new QTabBar(this);
+    m_tabs->setExpanding(false);
+    m_tabs->addTab(tr("Find"));
+    m_tabs->addTab(tr("Find and replace"));
+    m_tabs->addTab(tr("Find in files"));
     v->addWidget(m_tabs);
     auto *f = new QFormLayout;
     m_find = new QComboBox(this);
@@ -66,9 +69,9 @@ FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
     ff->setContentsMargins(0, 0, 0, 0);
     auto *dirRow = new QHBoxLayout;
     m_dir = new QLineEdit(st.value("find/dir").toString(), filesBox);
-    auto *browse = new QToolButton(filesBox);
-    browse->setText("...");
-    connect(browse, &QToolButton::clicked, this, [this] {
+    auto *browse = new QPushButton(tr("Browse..."), filesBox);
+    browse->setAutoDefault(false);
+    connect(browse, &QPushButton::clicked, this, [this] {
         const QString d = QFileDialog::getExistingDirectory(this, tr("Folder"), m_dir->text());
         if (!d.isEmpty()) m_dir->setText(QDir::toNativeSeparators(d));
     });
@@ -108,22 +111,35 @@ FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
     auto *ll = new QVBoxLayout(lg);
     const char *lines[] = {QT_TR_NOOP("All"), QT_TR_NOOP("Selected"), QT_TR_NOOP("From selected")};
     for (int k = 0; k < 3; ++k) ll->addWidget(m_lines[k] = new QRadioButton(tr(lines[k]), lg));
+    ll->addStretch(); // in line with the fields, which are one more
     m_lines[std::clamp(st.value("find/lines").toInt(), 0, 2)]->setChecked(true);
     groups->addWidget(fg);
     groups->addWidget(lg);
     v->addLayout(groups);
-    auto *bb = new QHBoxLayout;
+    auto *bb = new QGridLayout; // the finding above, the replacing below
     auto *find = new QPushButton(tr("Find"), this);
     auto *findAll = new QPushButton(tr("Find all"), this);
-    auto *findOpen = new QPushButton(tr("Find in all open subtitles"), this);
+    auto *findOpen = new QPushButton(tr("In all open files"), this);
+    findOpen->setToolTip(tr("Find in all open subtitles"));
     auto *findFiles = m_findFiles = new QPushButton(tr("Find in files"), this);
     auto *replFiles = m_replFiles = new QPushButton(tr("Replace in files"), this);
+    m_stopFiles = new QPushButton(tr("Stop"), this);
     auto *replNext = new QPushButton(tr("Replace next"), this);
     auto *replAll = new QPushButton(tr("Replace all"), this);
-    auto *replOpen = new QPushButton(tr("Replace in all open subtitles"), this);
+    auto *replOpen = new QPushButton(tr("In all open files"), this);
+    replOpen->setToolTip(tr("Replace in all open subtitles"));
     auto *close = new QPushButton(tr("Close"), this);
-    for (auto *b : {find, findAll, findOpen, findFiles, replFiles, replNext, replAll, replOpen, close}) bb->addWidget(b);
+    for (int c = 0; auto *b : {find, findAll, findOpen}) bb->addWidget(b, 0, c++);
+    for (int c = 0; auto *b : {findFiles, replFiles, m_stopFiles}) bb->addWidget(b, 0, c++); // in their places on its tab
+    for (int c = 0; auto *b : {replNext, replAll, replOpen}) bb->addWidget(b, 1, c++);
+    bb->setColumnStretch(3, 1);
+    bb->addWidget(close, 0, 4, 2, 1, Qt::AlignBottom);
     v->addLayout(bb);
+    setFilesRunning(false);
+    connect(m_stopFiles, &QPushButton::clicked, this, [this] {
+        if (m_stop) *m_stop = true;
+        m_stopFiles->setEnabled(false);
+    });
     connect(find, &QPushButton::clicked, this, &FindDialog::findNext);
     connect(findAll, &QPushButton::clicked, this, [this] { this->findAll({m_main->current()}); });
     connect(findOpen, &QPushButton::clicked, this, [this] { this->findAll(m_main->tabs()); });
@@ -134,7 +150,9 @@ FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
         auto *tab = m_main->current();
         if (!tab || !ready()) return;
         remember(true);
-        const auto s = spec(tab);
+        const auto wanted = spec(tab);
+        if (!wanted) return m_main->status(tr("Nothing found"));
+        const auto &s = *wanted;
         // Aegisub: the match shown last is replaced while it is still selected, then the next one shown
         const auto sel = tab->edit()->textSelection(m_hit.original);
         if (m_hitTab == tab && m_hit.row == tab->active() &&
@@ -156,8 +174,10 @@ FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
         auto *tab = m_main->current();
         if (!tab || !ready()) return;
         remember(true);
+        const auto s = spec(tab);
+        if (!s) return m_main->status(tr("Nothing found"));
         try {
-            const size_t n = tab->s().replace_all(spec(tab));
+            const size_t n = tab->s().replace_all(*s);
             if (n) tab->changed();
             m_main->status(tr("Replacements: %1").arg(n));
         } catch (const rust::Error &e) {
@@ -169,8 +189,10 @@ FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
         remember(true);
         size_t n = 0;
         for (auto *tab : m_main->tabs()) {
+            const auto s = spec(tab);
+            if (!s) continue;
             try {
-                const size_t k = tab->s().replace_all(spec(tab));
+                const size_t k = tab->s().replace_all(*s);
                 if (k) tab->changed();
                 n += k;
             } catch (const rust::Error &e) {
@@ -180,11 +202,11 @@ FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
         }
         m_main->status(tr("Replacements: %1").arg(n));
     });
-    connect(m_tabs, &QTabWidget::currentChanged, this, [=, this](int i) {
+    connect(m_tabs, &QTabBar::currentChanged, this, [=, this](int i) {
         for (QWidget *w : std::initializer_list<QWidget *>{replNext, replAll, replOpen}) w->setVisible(i == 1);
         for (QWidget *w : std::initializer_list<QWidget *>{replLabel, m_replace}) w->setVisible(i >= 1);
         for (QWidget *w : std::initializer_list<QWidget *>{find, findAll, findOpen, lg}) w->setVisible(i < 2);
-        for (QWidget *w : std::initializer_list<QWidget *>{filesBox, findFiles, replFiles}) w->setVisible(i == 2);
+        for (QWidget *w : std::initializer_list<QWidget *>{filesBox, findFiles, replFiles, m_stopFiles}) w->setVisible(i == 2);
         (i < 2 ? find : findFiles)->setDefault(true);
         adjustSize();
     });
@@ -194,6 +216,10 @@ FindDialog::FindDialog(MainWindow *main) : QDialog(main), m_main(main) {
         else if (now == m_find->lineEdit()) (m_tabs->currentIndex() < 2 ? find : findFiles)->setDefault(true);
     });
     showTab(0);
+}
+
+FindDialog::~FindDialog() {
+    if (m_stop) *m_stop = true;
 }
 
 void FindDialog::showTab(int tab) {
@@ -251,7 +277,7 @@ void FindDialog::remember(bool replace) {
         if (m_lines[k]->isChecked()) st.setValue("find/lines", k);
 }
 
-fsb::FindSpec FindDialog::spec(TabPanel *tab) const {
+std::optional<fsb::FindSpec> FindDialog::spec(TabPanel *tab) const {
     fsb::FindSpec s;
     s.pattern = fs::rs(m_find->currentText());
     s.replacement = fs::rs(m_replace->currentText());
@@ -271,11 +297,11 @@ fsb::FindSpec FindDialog::spec(TabPanel *tab) const {
     const auto sel = tab->selection();
     int lines = tab != m_main->current() ? 0 : m_lines[1]->isChecked() ? 1 : m_lines[2]->isChecked() ? 2 : 0;
     if (lines == 1 && sel.size() < 2) lines = 0; // one line selected: all of them (Aegisub)
-    if (lines == 1)
-        for (size_t r : sel) s.rows.push_back(r);
-    else if (lines == 2 || vis.size() != tab->s().row_count())
-        for (size_t r : vis)
-            if (lines == 0 || sel.empty() || r >= sel.front()) s.rows.push_back(r);
+    if (lines == 0 && vis.size() == tab->s().row_count()) return s; // no rows named: every one
+    for (size_t r : vis)
+        if (lines == 0 || (lines == 1 ? std::ranges::binary_search(sel, r) : sel.empty() || r >= sel.front()))
+            s.rows.push_back(r);
+    if (s.rows.empty()) return std::nullopt;
     return s;
 }
 
@@ -287,13 +313,14 @@ void FindDialog::findAll(const QList<TabPanel *> &tabs) {
     if (!ready()) return;
     remember(false);
     clearResults();
-    m_resultSpec = spec(nullptr);
+    m_resultSpec = *spec(nullptr);
     size_t matches = 0;
     int files = 0;
     for (auto *tab : tabs) {
         const auto s = spec(tab);
+        if (!s) continue;
         try {
-            const auto found = tab->s().find_matches(s, kMaxResults - matches);
+            const auto found = tab->s().find_matches(*s, kMaxResults - matches);
             if (found.empty()) continue;
             addResults(tab, tab->title(), tab->path(), found);
             matches += found.size();
@@ -318,7 +345,7 @@ bool FindDialog::filesReady() {
     st.setValue("find/filter", m_filter->text());
     st.setValue("find/subdirs", m_subdirs->isChecked());
     try {
-        (void)fsb::new_session()->find_all(spec(nullptr)); // a bad regex fails here once, not for every file
+        (void)fsb::new_session()->find_all(*spec(nullptr)); // a bad regex fails here once, not for every file
     } catch (const rust::Error &e) {
         m_main->error(QString::fromUtf8(e.what()));
         return false;
@@ -326,11 +353,33 @@ bool FindDialog::filesReady() {
     return true;
 }
 
+void FindDialog::setFilesRunning(bool on) {
+    if (on) m_stop = std::make_shared<std::atomic_bool>(false);
+    m_findFiles->setEnabled(!on);
+    m_replFiles->setEnabled(!on);
+    m_stopFiles->setEnabled(on);
+}
+
+namespace {
+// The files of a folder whose names fit the filters, each given to `fn` until `stop` is set or `fn`
+// gives false. The other entries are gone through here, so a stop is heard among them too.
+template <class Fn>
+void forFiles(const QString &dir, const QStringList &filters, QDirIterator::IteratorFlags flags,
+              const std::atomic_bool &stop, Fn fn) {
+    QDirIterator it(dir, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, flags);
+    while (!stop && it.hasNext()) {
+        const QString path = it.next();
+        if ((!filters.isEmpty() && !QDir::match(filters, it.fileName())) || it.fileInfo().isDir()) continue;
+        if (!fn(path)) return;
+    }
+}
+} // namespace
+
 void FindDialog::findInFiles() {
     if (!filesReady()) return;
     remember(false);
     const QString dir = m_dir->text().trimmed();
-    const auto s = spec(nullptr);
+    const auto s = *spec(nullptr);
     // the files are read on a worker, each into its own session
     struct Found {
         std::vector<std::pair<QString, rust::Vec<fsb::FindMatch>>> files; // path, its matches
@@ -338,13 +387,13 @@ void FindDialog::findInFiles() {
     };
     const QStringList filters = m_filter->text().split(QRegularExpression("[;,\\s]+"), Qt::SkipEmptyParts);
     const auto flags = m_subdirs->isChecked() ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags;
-    m_findFiles->setEnabled(false);
+    setFilesRunning(true);
     m_main->status(tr("Searching in %1...").arg(dir));
     auto *watch = new QFutureWatcher<Found>(this);
-    connect(watch, &QFutureWatcher<Found>::finished, this, [this, watch, dir, s] {
+    connect(watch, &QFutureWatcher<Found>::finished, this, [this, watch, dir, s, stop = m_stop] {
         const Found f = watch->result();
         watch->deleteLater();
-        m_findFiles->setEnabled(true);
+        setFilesRunning(false);
         clearResults();
         m_resultSpec = s;
         size_t matches = 0;
@@ -352,27 +401,26 @@ void FindDialog::findInFiles() {
             addResults(nullptr, QDir(dir).relativeFilePath(path), path, found);
             matches += found.size();
         }
-        showResults(tr("Matches found: %1, in files: %2 (searched: %3)").arg(matches).arg(f.files.size()).arg(f.searched));
+        const QString found = tr("Matches found: %1, in files: %2 (searched: %3)").arg(matches).arg(f.files.size()).arg(f.searched);
+        showResults(*stop ? found + tr("; stopped before the end") : found);
     });
-    watch->setFuture(QtConcurrent::run([dir, filters, flags, s] {
+    watch->setFuture(QtConcurrent::run([dir, filters, flags, s, stop = m_stop] {
         Found f;
         size_t total = 0;
-        QDirIterator it(dir, filters, QDir::Files, flags);
-        while (it.hasNext()) {
-            const QString path = it.next();
+        forFiles(dir, filters, flags, *stop, [&](const QString &path) {
             auto file = fsb::new_session();
             try {
                 file->open(fs::Utf8(path));
             } catch (const rust::Error &) {
-                continue; // not subtitles after all
+                return true; // not subtitles after all
             }
             ++f.searched;
             auto found = file->find_matches(s, kMaxResults - total);
-            if (found.empty()) continue;
+            if (found.empty()) return true;
             total += found.size();
             f.files.emplace_back(path, std::move(found));
-            if (total == kMaxResults) break;
-        }
+            return total < kMaxResults;
+        });
         return f;
     }));
 }
@@ -388,7 +436,7 @@ void FindDialog::replaceInFiles() {
                                   .arg(QDir::toNativeSeparators(dir), QDir::toNativeSeparators(backup))) != QMessageBox::Yes)
         return;
     remember(true);
-    const auto s = spec(nullptr);
+    const auto s = *spec(nullptr);
     const QStringList filters = m_filter->text().split(QRegularExpression("[;,\\s]+"), Qt::SkipEmptyParts);
     const auto flags = m_subdirs->isChecked() ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags;
     const QString noCopy = tr("could not be copied to the backup folder, left as it was");
@@ -397,16 +445,15 @@ void FindDialog::replaceInFiles() {
         size_t replaced = 0;
         QStringList failed;
     };
-    m_findFiles->setEnabled(false);
-    m_replFiles->setEnabled(false);
+    setFilesRunning(true);
     m_main->status(tr("Replacing in %1...").arg(dir));
     auto *watch = new QFutureWatcher<Done>(this);
-    connect(watch, &QFutureWatcher<Done>::finished, this, [this, watch, backup, smoke] {
+    connect(watch, &QFutureWatcher<Done>::finished, this, [this, watch, backup, smoke, stop = m_stop] {
         const Done d = watch->result();
         watch->deleteLater();
-        m_findFiles->setEnabled(true);
-        m_replFiles->setEnabled(true);
+        setFilesRunning(false);
         QString msg = tr("Replaced %1 times in %2 files.").arg(d.replaced).arg(d.files);
+        if (*stop) msg += " " + tr("Stopped before the end.");
         if (d.files) msg += "\n" + tr("The files as they were: %1").arg(QDir::toNativeSeparators(backup));
         if (!d.failed.isEmpty()) msg += "\n\n" + tr("Not saved:") + "\n" + d.failed.join('\n');
         m_main->status(tr("Replaced %1 times in %2 files.").arg(d.replaced).arg(d.files));
@@ -414,25 +461,23 @@ void FindDialog::replaceInFiles() {
         // a file among them open in a tab: the tab would save its old lines over the new ones
         if (d.files) m_main->rereadChanged();
     });
-    watch->setFuture(QtConcurrent::run([dir, filters, flags, s, backup, noCopy] {
+    watch->setFuture(QtConcurrent::run([dir, filters, flags, s, backup, noCopy, stop = m_stop] {
         Done d;
-        QDirIterator it(dir, filters, QDir::Files, flags);
-        while (it.hasNext()) {
-            const QString path = it.next();
+        forFiles(dir, filters, flags, *stop, [&](const QString &path) {
             auto file = fsb::new_session();
             try {
                 file->open(fs::Utf8(path));
             } catch (const rust::Error &) {
-                continue; // not subtitles after all
+                return true; // not subtitles after all
             }
             try {
                 const size_t n = file->replace_all(s);
-                if (!n) continue;
+                if (!n) return true;
                 // never saved without its copy
                 const QString copy = backup + "/" + QDir(dir).relativeFilePath(path);
                 if (!QDir().mkpath(QFileInfo(copy).path()) || !QFile::copy(path, copy)) {
                     d.failed << QDir::toNativeSeparators(path) + ": " + noCopy;
-                    continue;
+                    return true;
                 }
                 file->save(fs::Utf8(path)); // in its own format and encoding
                 ++d.files;
@@ -440,7 +485,8 @@ void FindDialog::replaceInFiles() {
             } catch (const rust::Error &e) {
                 d.failed << QString::fromUtf8(e.what());
             }
-        }
+            return true;
+        });
         return d;
     }));
 }
@@ -630,7 +676,7 @@ void FindDialog::goToResult(QTreeWidgetItem *item) {
     // the match selected in the edit box, and Find next goes on from it (Kainote)
     m_hit = {int64_t(m.row), m.original, m.start, m.end};
     m_hitTab = tab;
-    if (spec(nullptr).field == 0) tab->edit()->selectText(int(m.start), int(m.end - m.start), m.original);
+    if (spec(nullptr)->field == 0) tab->edit()->selectText(int(m.start), int(m.end - m.start), m.original);
 }
 
 // Aegisub's: match by match through the lines, each shown selected in the line's text
@@ -638,7 +684,9 @@ void FindDialog::findNext() {
     auto *tab = m_main->current();
     if (!tab || !ready()) return;
     remember(false);
-    const auto s = spec(tab);
+    const auto wanted = spec(tab);
+    if (!wanted) return m_main->status(tr("Nothing found"));
+    const auto &s = *wanted;
     const int act = std::max(0, tab->active());
     // on from the match shown last (or the cursor moved after it); a line not searched yet, from its start
     const bool on = m_hitTab == tab && m_hit.row == act;

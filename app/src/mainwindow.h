@@ -9,6 +9,7 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QMap>
+#include <QSet>
 #include <span>
 
 class TabPanel;
@@ -60,7 +61,8 @@ public:
     QMenu *recentMenu(const QString &kind);
     void addRecent(const QString &kind, const QString &path);
 
-    bool confirm(const QString &msg);
+    // Enter answers No, unless the question only offers something (enterIsYes)
+    bool confirm(const QString &msg, bool enterIsYes = false);
     void status(const QString &msg);
     void error(const QString &msg);
     void log(const QString &text); // the log window, shown when text is not blank
@@ -107,6 +109,7 @@ private:
     bool setHotkey(QAction *a, const QList<QKeySequence> &keys);
     void editHotkeys();
     bool closeTab(int index);
+    bool busy() const; // under a dialog or a running script, which hold rows of the tab as it is
     TabPanel *panel(int index) const;
     int indexOfPanel(TabPanel *t) const;
     void setSplit(TabPanel *second);
@@ -126,6 +129,7 @@ private:
     void automationManager();
     void correctErrors();
     void removeTemporary();
+    void cleanAutosaves(); // at start
     void updateActions();
     void withRow(const std::function<void(TabPanel *, fsb::Row &)> &fn);
 
@@ -143,6 +147,7 @@ private:
     QMap<QString, QAction *> m_actions;
     bool m_openingPairs = false; // openFiles pairs the files itself: no same-named file offered
     int m_scriptsRunning = 0;    // runScript calls under way
+    QSet<QString> m_autosaving;  // the files workers are writing
     bool m_diskRetry = false;    // checkDisk waits for a dialog or a script to end
     QMap<QString, QMenu *> m_recent;
     QLabel *m_statusFields[9];

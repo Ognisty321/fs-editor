@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fs_audio::{PcmBuffer, Spectrogram, SpectrumConfig};
+use fs_audio::{AudioSource, PcmBuffer, Spectrogram, SpectrumConfig};
 use fs_core::vfr::{Framerate, TimeType};
 use fs_media::{Audio, Matrix, Overlay, Planes, Range, SubtitleRenderer, Video, list_tracks};
 
@@ -104,11 +104,7 @@ fn packet_index_matches_the_exact_one_and_hands_over() {
         for n in frames {
             check_frame(&mut v, n);
         }
-        let start = std::time::Instant::now();
-        while !v.is_exact() {
-            assert!(start.elapsed().as_secs() < 60, "{name}: no exact index");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        wait_exact(&v, name);
         for n in frames {
             check_frame(&mut v, n);
         }
@@ -118,6 +114,190 @@ fn packet_index_matches_the_exact_one_and_hands_over() {
                 .unwrap()
                 .is_exact()
         );
+    }
+}
+
+fn wait_exact(v: &Video, name: &str) {
+    let start = std::time::Instant::now();
+    while !v.is_exact() {
+        assert!(start.elapsed().as_secs() < 60, "{name}: no exact index");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A file cut without re-encoding has frames nobody sees: in an MP4 those from the keyframe before
+/// the cut, which its edit list hides, after a cut in an open GOP those that need the frames cut
+/// away. They are no frames of the video, on the first open as on the next one.
+#[test]
+fn a_file_cut_without_encoding_has_the_frames_it_shows() {
+    // the frame of cfr.mkv each is cut at, and the first times
+    for (name, cut, times) in [
+        ("cut.mp4", 12, [0, 41, 83]),
+        ("opengop.mkv", 24, [0, 42, 83]),
+    ] {
+        let exact = Video::open(&media(name), -1, None, |_, _| true).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut v = Video::open(&media(name), -1, Some(cache.path()), |_, _| true).unwrap();
+        assert_eq!(v.timestamps_ms(), exact.timestamps_ms(), "{name}");
+        assert_eq!(v.timestamps_ms()[..3], times, "{name}");
+        assert_eq!(v.keyframes(), exact.keyframes(), "{name}");
+        let (a, b) = (v.props(), exact.props());
+        assert_eq!(
+            (a.num_frames, a.fps_num, a.fps_den),
+            (b.num_frames, b.fps_num, b.fps_den),
+            "{name}"
+        );
+        let check = |v: &mut Video| {
+            for n in [0, 1, 35, 23, 24, 25, 0, 2] {
+                let px = v.frame(n).unwrap()[(120 * 320 + 160) * 4] as f64;
+                let want = expected_level(n + cut);
+                assert!(
+                    (px - want).abs() <= 3.0,
+                    "{name}, frame {n}: {px}, not {want}"
+                );
+            }
+        };
+        check(&mut v);
+        wait_exact(&v, name);
+        check(&mut v);
+    }
+}
+
+/// A frame coded as two fields: swscale makes no RGB of it unless the RGB is fields too.
+#[test]
+fn interlaced_video_is_shown() {
+    let mut v = Video::open(&media("interlaced.mkv"), -1, None, |_, _| true).unwrap();
+    assert_eq!((v.width(), v.height()), (96, 64));
+    let rgba = v.frame(1).unwrap();
+    for (x, y, want) in [
+        (10, 10, [255, 0, 0]),
+        (80, 11, [0, 255, 0]),
+        (10, 50, [0, 0, 255]),
+        (80, 51, [255, 255, 255]),
+    ] {
+        let px = &rgba[(y * 96 + x) * 4..][..4];
+        assert!(
+            (0..3).all(|c| px[c].abs_diff(want[c]) <= 6),
+            "{px:?} at {x},{y}"
+        );
+    }
+}
+
+/// A video track that starts half a second into its file: the frames, the audio, the chapters and
+/// the file's own subtitles all count from the first frame.
+#[test]
+fn times_count_from_the_first_frame() {
+    let path = media("late.mkv");
+    let cache = tempfile::tempdir().unwrap();
+    let mut packets = Video::open(&path, -1, Some(cache.path()), |_, _| true).unwrap();
+    let exact = Video::open(&path, -1, None, |_, _| true).unwrap();
+    for v in [&packets, &exact] {
+        assert_eq!(v.timestamps_ms()[..3], [0, 42, 83]);
+        assert!(!v.is_vfr());
+    }
+    wait_exact(&packets, "late.mkv"); // the same frames to the indexer, which has the file's times
+    check_frame(&mut packets, 12);
+
+    // the sound from the first frame on: the tone half a second into it
+    let whole = Audio::open(&media("cfr.mkv"), -1, None, |_, _| true).unwrap();
+    let late = Audio::open(&path, -1, None, |_, _| true).unwrap();
+    let (mut a, mut b) = (vec![0f32; 2000], vec![0f32; 2000]);
+    whole.fill(24_000, &mut a);
+    late.fill(0, &mut b);
+    assert_eq!(a, b);
+
+    assert_eq!(
+        fs_media::chapters(&path).unwrap(),
+        [(0, "A".to_owned()), (1000, "B".to_owned())]
+    );
+    use fs_media::SubtitleRead::{Auto, Packets};
+    for how in [Auto, Packets] {
+        let (srt, _) = fs_media::extract_subtitles_with(&path, 2, how, |_, _| true).unwrap();
+        // the first one starts before the picture does
+        assert_eq!(
+            srt,
+            "1\n00:00:00,000 --> 00:00:00,400\nEarly\n\n2\n00:00:00,500 --> 00:00:01,000\nTwelfth frame\n\n",
+            "{how:?}"
+        );
+    }
+}
+
+/// A picture the file says is turned or flipped comes out upright, with the size and the pixel
+/// shape it has then: every way a matrix can lay it, from the packets and from BestSource.
+#[test]
+fn turned_and_flipped_pictures_are_upright() {
+    let file = std::fs::read(media("turn.mp4")).unwrap();
+    // the matrix is 40 bytes into the track header's contents
+    let at = file.windows(4).position(|w| w == b"tkhd").unwrap() + 4 + 40;
+    let dir = tempfile::tempdir().unwrap();
+    // [a, b, c, d]: a pixel at (x, y) is shown at (a x + c y, b x + d y)
+    for (name, m) in [
+        ("as it is", [1, 0, 0, 1]),
+        ("90", [0, 1, -1, 0]),
+        ("180", [-1, 0, 0, -1]),
+        ("270", [0, -1, 1, 0]),
+        ("upside down", [1, 0, 0, -1]),
+        ("mirrored", [-1, 0, 0, 1]),
+        ("mirrored, 90", [0, 1, 1, 0]),
+        ("mirrored, 270", [0, -1, -1, 0]),
+    ] {
+        let mut turned = file.clone();
+        for (k, v) in [(0, m[0]), (1, m[1]), (3, m[2]), (4, m[3])] {
+            turned[at + 4 * k..][..4].copy_from_slice(&(v * 0x10000i32).to_be_bytes());
+        }
+        let path = dir.path().join(format!("{name}.mp4"));
+        std::fs::write(&path, turned).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        for cache in [Some(cache.path()), None] {
+            let mut v = Video::open(&path, -1, cache, |_, _| true).unwrap();
+            let p = v.props().clone();
+            let size = if m[0] == 0 {
+                (64, 96, 3, 4)
+            } else {
+                (96, 64, 4, 3)
+            };
+            assert_eq!((p.width, p.height, p.sar_num, p.sar_den), size, "{name}");
+            let rgba = v.frame(1).unwrap();
+            for (x, y, want) in [
+                (-1, -1, [255, 0, 0]),
+                (1, -1, [0, 255, 0]),
+                (-1, 1, [0, 0, 255]),
+                (1, 1, [255, 255, 255]),
+            ] {
+                // the corner's colour is where the matrix takes the corner, ten pixels from the edge
+                let place = |side: i32, len: i32| if side < 0 { 10 } else { len - 11 };
+                let px = place(m[0] * x + m[2] * y, p.width);
+                let py = place(m[1] * x + m[3] * y, p.height);
+                let i = ((py * p.width + px) * 4) as usize;
+                let near = (0..3).all(|c| rgba[i + c].abs_diff(want[c]) <= 6);
+                assert!(
+                    near,
+                    "{name}: {:?} at {px},{py}, not {want:?}",
+                    &rgba[i..i + 4]
+                );
+            }
+            // the window draws planes as they lie in the file: only of a picture that is upright
+            assert_eq!(v.planes(1).unwrap().is_some(), m == [1, 0, 0, 1], "{name}");
+        }
+    }
+}
+
+/// The error of a broken file names it, whatever letters the name has.
+#[test]
+fn a_broken_file_is_named_in_its_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("日本語 ęŁ.mkv");
+    std::fs::write(&path, "no video").unwrap();
+    let errors = [
+        Video::open(&path, -1, None, |_, _| true).err(),
+        list_tracks(&path).err(),
+        fs_media::attached_fonts(&path).err(),
+        fs_media::chapters(&path).err(),
+        fs_media::extract_subtitles(&path, 0).err(),
+    ];
+    for e in errors {
+        let e = e.expect("a file that is no video").to_string();
+        assert!(e.contains("日本語 ęŁ.mkv"), "{e}");
     }
 }
 
@@ -370,6 +550,8 @@ fn planes_shade_to_the_frame_swscale_makes() {
         ("colour-420p10.mkv", 2, (0.0, 0.5), 1),
         ("colour-422p10.mkv", 2, (0.0, 0.0), 1),
         ("colour-444p8.mkv", 1, (0.0, 0.0), 1),
+        // the display it was mastered on is not what its colours are converted for
+        ("colour-hdr10.mkv", 2, (0.0, 0.5), 1),
         // a JPEG's chroma lies between the luma samples both ways, and its format is full range
         // whatever is asked for
         ("colour-j420p8.mkv", 1, (0.5, 0.5), 1),
@@ -426,19 +608,6 @@ fn planes_shade_to_the_frame_swscale_makes() {
         assert!((p.layout.to_rgb[0] - scale).abs() < 1e-4, "{name}");
         assert!((p.layout.to_rgb[2] - 1.5748 * scale).abs() < 1e-3, "{name}");
     }
-}
-
-/// An HDR10 frame that names its mastering display has no planes: swscale maps its colours (black
-/// level, gamut) on the way to RGB, which the matrix alone does not, and the window shows what a
-/// saved frame has.
-#[test]
-fn a_frame_swscale_maps_the_colours_of_has_no_planes() {
-    let mut v = Video::open(&media("colour-hdr10.mkv"), -1, None, |_, _| true).unwrap();
-    assert!(v.props().hdr);
-    assert_eq!(v.props().pixel_format, "yuv420p10le");
-    assert!(v.planes(1).unwrap().is_none());
-    assert!(!v.planes_into(1, &mut [], &mut [], &mut []).unwrap().planar);
-    v.frame(1).unwrap();
 }
 
 /// A buffer too small for its plane leaves all three as they were, and says what they need.

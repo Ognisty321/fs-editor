@@ -10,8 +10,10 @@
 #include "rhiquad.h"
 
 #include <QByteArray>
+#include <QCursor>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QPoint>
 #include <QThread>
 #include <QWidget>
 #include <array>
@@ -190,6 +192,9 @@ public:
     QString dummySpec() const { return m_dummySpec; } // empty unless a dummy is open
     void close();
     bool hasVideo() const { return m_frames > 0; }
+    // Frames have times: a video is open, or a timecodes file is loaded without one (Aegisub)
+    bool hasTimes() const { return !m_timecodes.empty(); }
+    qint64 lastFrame() const { return std::max<qint64>(0, (hasVideo() ? m_frames : qint64(m_timecodes.size())) - 1); }
     QString path() const { return m_path; }
     // the file open, or the one still being indexed that replaces it
     QString wanted() const { return m_opening.isEmpty() ? m_path : m_opening; }
@@ -247,6 +252,7 @@ public:
     void syncMatrix(); // decode with the script's YCbCr Matrix, when it changed (Aegisub)
     void lineChanged();
     void setPlayerMode(bool on);
+    void showVolume(int percent); // the audio panel's slider moved
     void setFullscreen(bool on, QScreen *on_screen = nullptr); // default: the screen the box is on
     // Aegisub's detached video: the box in a window of its own; closing that window docks it back
     void setDetached(bool on);
@@ -273,6 +279,7 @@ signals:
 protected:
     void wheelEvent(QWheelEvent *) override;
     void closeEvent(QCloseEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
 
 private:
     void undock(); // out of the tab, into a window of its own
@@ -283,6 +290,13 @@ private:
     void tick();
     void updateTimeField();
     void openSibling(int dir);
+    // the seek bar and the controls in full screen without the tools, over the picture
+    void floatPanel(bool on);
+    void placePanel();
+    void showPanel(bool on);
+    void showPointer();
+    void pointerMoved(QPoint global); // over the picture
+    void hideIdle();
 
     TabPanel *m_tab;
     std::shared_ptr<VideoMedia> m_media;
@@ -323,4 +337,10 @@ private:
     QWidget *m_fsParent = nullptr;
     int m_fsIndex = -1;
     bool m_detached = false;
+    bool m_barOff = false;   // the progress bar turned off
+    bool m_floating = false; // the panel lies over the picture
+    int m_panelTop = 0;      // from there down the mouse brings it back
+    QTimer *m_idle;
+    QPoint m_idleAt;   // where the mouse was last
+    QCursor m_pointer; // the picture's cursor before it hid
 };

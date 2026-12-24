@@ -511,7 +511,8 @@ impl Audio {
         };
         let delay = AUDIO_DELAY.load(std::sync::atomic::Ordering::Relaxed);
         let stereo = AUDIO_STEREO.load(std::sync::atomic::Ordering::Relaxed);
-        let (pcm, loading) = PcmBuffer::load_in_background(Box::new(first), another, delay, stereo);
+        let (pcm, loading) = PcmBuffer::load_in_background(Box::new(first), another, delay, stereo)
+            .map_err(|e| format!("{path}: {e}"))?;
         Ok(Self::from_pcm(pcm, Some(loading)))
     }
 

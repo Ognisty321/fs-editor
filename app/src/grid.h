@@ -45,7 +45,11 @@ public:
     // filtering
     fsb::FilterSpec filterSpec;
     bool filterOn = false;
-    bool ignoreFilterInActions = false;
+    // Kainote's, remembered and the same in every tab
+    struct IgnoreFiltering {
+        operator bool() const;
+        IgnoreFiltering &operator=(bool on);
+    } ignoreFilterInActions;
     void applyFilter();
     // a newly loaded file: drops the old rows' filter, refilters with the options when
     // "Filter after loading subtitles" is on (Kainote)
@@ -56,7 +60,10 @@ public:
     void hideSelected();
     void makeTree();
     std::vector<size_t> visibleRows() const { return m_vis; }
+    bool shown(size_t row) const { return std::ranges::binary_search(m_vis, row); }
+    int rowFrom(int row, int steps) const; // the shown row that many shown rows from `row`, -1 past the ends
     int syncMarker() const { return m_marker; }
+    void clearMarker(); // the active line is the marked one again
 
     // edit actions shared with the main menu
     void copy();
@@ -66,7 +73,8 @@ public:
     void deleteRows();
     void deleteText();
     void insertRow(bool after, int timeMode);
-    void moveSelection(int delta);
+    void moveSelection(int delta); // by that many rows, the hidden ones counted
+    void moveShown(int steps);     // past that many of the rows the grid shows
     void selectVisibleOnVideo();
     void selectNear(qint64 ms); // Kainote's: the line showing at ms, else the one starting nearest
     void splitRows(int how);
@@ -88,12 +96,15 @@ protected:
 
 private:
     void layoutColumns();
+    void setLeft(int x); // scrolls sideways, to the end of the longest text shown at most
     void updateScroll();
     int rowAt(int y) const;      // index into m_vis, -1 outside
     int colAt(int x) const;
     QString cell(const fsb::Row &r, int col, size_t index) const;
     void underlineMisspelled(QPainter &p, const fsb::Row &r, const QString &shown, const QRect &rect);
     void clickRow(int vi, Qt::KeyboardModifiers mods);
+    void seekLine(qint64 ms, Qt::KeyboardModifiers mods);
+    void selectMoved(const std::vector<size_t> &moved);
 
     TabPanel *m_tab;
     fsb::ColumnInfo m_colInfo{}; // rows are fetched when painted, not copied (100k lines took 400 ms a change)
@@ -129,7 +140,9 @@ private:
     bool m_centerActive = false;
     bool m_byHand = false;      // in the grid's own mouse or key handler
     int m_marker = -1;
-    WheelNotches m_wheel;
+    WheelNotches m_wheel, m_sideWheel;
+    int m_left = 0;              // how far the columns are scrolled sideways, in pixels
+    int m_headerDrag = -1;       // the header dragged sideways: the place in the columns it was taken at
     int m_anchor = 0;
     int m_dragFrom = -1;         // Alt+drag moving rows
     int m_selectTo = -1;         // the row a left-button drag selects to

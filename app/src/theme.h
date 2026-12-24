@@ -87,6 +87,9 @@ Theme builtIn(bool dark);
 // The theme in use from now on: kept in the settings, the window's palette set, changed() told.
 void apply(const Theme &t, bool store = true);
 
+bool darkWindow(); // the window's palette, whatever the theme is called
+QColor warningText(); // red text on the window that reads well (at least 4.5:1) in either palette
+
 QString label(Role r); // translated
 QString group(Role r); // translated: Grid, Text field, Audio, Visual tools
 bool hasBold(Role r);

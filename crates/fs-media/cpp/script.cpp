@@ -41,10 +41,7 @@ ScriptOptions options() {
     return options_;
 }
 
-std::string utf8(const std::filesystem::path &p) {
-    const auto s = p.u8string();
-    return {s.begin(), s.end()};
-}
+using script::utf8;
 
 // --- libraries loaded at run time ---
 
@@ -172,6 +169,9 @@ struct Vs {
 // Loaded once and kept: VSScript starts Python, which cannot be shut down and started again.
 std::mutex vs_m;
 Vs vs_;
+// One script is evaluated at a time: for that long the process is in the script's folder, and two at
+// once (a clip's video and audio, opened side by side) would put each other's folder back.
+std::mutex vs_eval_m;
 
 /// Loads `lib` as VSScript; the reason when it cannot be used, "" when it is.
 std::string try_vsscript(const std::filesystem::path &lib, Vs &out) {
@@ -275,6 +275,8 @@ public:
     ~VsClip() override { close(); }
 
     const AVFrame *frame(int64_t n) override {
+        if (held_n_ == n) // the planes of a frame asked for, then its RGB: evaluated once
+            return view_;
         char err[1024] = {};
         const VSFrame *f = vs_->getFrame(static_cast<int>(n), vnode_, err, sizeof err);
         if (!f)
@@ -282,6 +284,7 @@ public:
         if (held_)
             vs_->freeFrame(held_);
         held_ = f;
+        held_n_ = -1;
         if (vs_->getFrameWidth(f, 0) != video.width || vs_->getFrameHeight(f, 0) != video.height)
             throw MediaError("VapourSynth: frame " + std::to_string(n) + " has another size than the clip");
         view_->format = pix_;
@@ -299,6 +302,7 @@ public:
             const int64_t v = vs_->mapGetInt(props, key, 0, &e);
             return e ? std::nullopt : std::optional<int64_t>(v);
         });
+        held_n_ = n;
         return view_;
     }
 
@@ -353,6 +357,7 @@ private:
         // as a script expects when it names its sources beside itself
         vss_->evalSetWorkingDir(se_, 1);
         std::error_code ec;
+        std::lock_guard g(vs_eval_m);
         const auto abs = std::filesystem::absolute(file, ec);
         if (vss_->evaluateFile(se_, utf8(ec ? file : abs).c_str())) {
             const char *e = vss_->getError(se_);
@@ -520,6 +525,7 @@ private:
     VSNode *vnode_ = nullptr;
     VSNode *anode_ = nullptr;
     const VSFrame *held_ = nullptr; // the frame view_ points into
+    int64_t held_n_ = -1;           // its number, once view_ is whole
     AVFrame *view_ = nullptr;
     AVPixelFormat pix_ = AV_PIX_FMT_NONE;
     bool gbr_ = false;
@@ -1110,8 +1116,13 @@ bool script_evaluated(const std::filesystem::path &file) { return script::evalua
 
 namespace script {
 
+std::string utf8(const std::filesystem::path &p) {
+    const auto s = p.u8string();
+    return {s.begin(), s.end()};
+}
+
 Kind kind_of(const std::filesystem::path &file) {
-    std::string ext = file.extension().string();
+    std::string ext = utf8(file.extension());
     std::ranges::transform(ext, ext.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? char(c + 32) : c; });
     return ext == ".avs" ? Kind::Avisynth : ext == ".vpy" ? Kind::VapourSynth : Kind::None;
 }
